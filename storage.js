@@ -95,6 +95,28 @@ async function load(m, i) {
   }
   throw Error("Local file unavailable.");
 }
+// Read-ahead window, in chunks of about 1 MiB of ciphertext each.
+const AHEAD = 8;
+let lastRead = { id: null, i: -1 },
+  streak = 0;
+function fetchSlot(m, i, read) {
+  const slot = m.id + "/" + i;
+  if (received.has(slot)) {
+    // Refresh recency so in-flight read-ahead isn't evicted first.
+    const request = received.get(slot);
+    received.delete(slot);
+    received.set(slot, request);
+    return slot;
+  }
+  while (received.size >= AHEAD + 6)
+    received.delete(received.keys().next().value);
+  const request = read(m, i);
+  received.set(slot, request);
+  request.catch(() => {
+    if (received.get(slot) === request) received.delete(slot);
+  });
+  return slot;
+}
 export async function stream(current, read, notify) {
   if (!navigator.serviceWorker)
     throw Error("Streaming requires HTTPS or localhost.");
@@ -107,15 +129,15 @@ export async function stream(current, read, notify) {
     try {
       // Browser metadata probes and seeks can request the same range concurrently.
       // Keep only ciphertext, and discard the cache on room changes.
-      const slot = id + "/" + i;
-      if (!received.has(slot)) {
-        if (received.size >= 6) received.delete(received.keys().next().value);
-        const request = read(m, i);
-        received.set(slot, request);
-        request.catch(() => {
-          if (received.get(slot) === request) received.delete(slot);
-        });
-      }
+      const slot = fetchSlot(m, i, read);
+      // Sequential reads keep a window of chunks in flight so the data channel
+      // stays busy instead of idling for a round trip per chunk.
+      if (i === lastRead.i + 1 && lastRead.id === id) streak++;
+      else if (lastRead.id !== id || i < lastRead.i || i > lastRead.i + AHEAD) streak = 0;
+      lastRead = { id, i };
+      const ahead = streak >= 1 ? AHEAD : 1;
+      for (let n = 1; n <= ahead && (i + n) * step < m.size; n++)
+        fetchSlot(m, i + n, read);
       const request = received.get(slot);
       const data = await request;
       if (current() !== m) return port.postMessage(null);

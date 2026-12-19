@@ -87,3 +87,17 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
 For more information, please refer to <http://unlicense.org>
+
+---
+Mediabunny 1.66.8 (mediabunny.js), @mediabunny/ac3 1.66.8 (mbac3.js) and
+@mediabunny/aac-encoder 1.66.8 (mbaac.js)
+Copyright (c) Vanilagy. Mozilla Public License 2.0, see mpl2.txt.
+Unmodified minified builds from npm, with only the "mediabunny" import specifier
+rewritten to "./mediabunny.js". Source: https://github.com/Vanilagy/mediabunny
+and https://www.npmjs.com/package/mediabunny.
+
+mbac3.js and mbaac.js embed WebAssembly builds of FFmpeg's libavcodec AC-3,
+E-AC-3 and AAC coders. FFmpeg is licensed under the GNU Lesser General Public
+License 2.1 or later, see lgpl21.txt. Source and build instructions:
+https://ffmpeg.org/ and the README of each package above. These modules are
+loaded only when converting Dolby audio and may be replaced with your own build.

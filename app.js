@@ -15,6 +15,7 @@ import {
   setPatches,
 } from "./storage.js";
 import * as mkv from "./mkv.js";
+import * as converter from "./convert.js";
 import { checkpoint, forget, restore } from "./recovery.js";
 const $ = (id) => document.getElementById(id),
   v = $("movie"),
@@ -67,7 +68,8 @@ let room,
   allowed = true,
   tab = "chat",
   media,
-  waiting = false;
+  waiting = false,
+  starting = false;
 const library = ["Twilight Ridge", "Northern Lights", "Ember Valley"].map(
   (name, sample) => ({ sample, name }),
 );
@@ -178,14 +180,28 @@ async function apply(s, force = false) {
   const target = Math.min(s.time + elapsed, v.duration || Infinity);
   if (force || Math.abs(target - v.currentTime) > (s.playing ? 0.24 : 0.08))
     v.currentTime = target;
-  if (s.playing && v.paused && !waiting) {
+  // Retry on every host heartbeat so a guest never stays paused while the
+  // room plays. If autoplay is blocked, keep sync by playing muted.
+  if (s.playing && v.paused && !starting) {
+    starting = true;
     try {
       await v.play();
       waiting = false;
     } catch (error) {
+      if (error.name !== "AbortError" && !v.muted) {
+        v.muted = true;
+        try {
+          await v.play();
+          waiting = false;
+          notify("Playing muted to stay in sync. Tap the speaker to unmute.");
+          return;
+        } catch {}
+      }
       if (error.name === "AbortError") return;
+      if (!waiting) notify("Press play to enable synced playback.");
       waiting = true;
-      notify("Press play to enable synced playback.");
+    } finally {
+      starting = false;
     }
   } else if (!s.playing) {
     waiting = false;
@@ -417,6 +433,87 @@ async function localSource(m, file) {
     m.mkv = null;
   }
 }
+// Dolby-only movies can be converted to AAC locally so every viewer hears them.
+// ask: a callback that says whether the import is still current, or null for
+// silent restores, which only reuse an existing converted copy.
+async function prepareMovie(file, match, ask) {
+  const m = add(file);
+  m.match = match;
+  await localSource(m, file);
+  const labels = await converter.dolbyOnly(m, file).catch(() => null);
+  if (!labels) return m;
+  let copy = await converter.cached(match);
+  if (!copy && ask) {
+    if (!ask()) return discard(m);
+    copy = await askConversion(m, file, labels);
+  }
+  if (!copy) return m;
+  // A File wrapper around the OPFS copy references it without reading it.
+  const converted = new File([copy], m.name.replace(/\.\w+$/, "") + ".mkv", {
+      type: "video/x-matroska",
+    }),
+    c = add(converted);
+  c.converted = match;
+  c.name = m.name;
+  c.match = match;
+  c.source = file;
+  discard(m);
+  await localSource(c, converted);
+  const subs = m.mkv?.tracks.filter((t) => t.type === "subtitle") || [];
+  if (c.mkv && subs.length) {
+    c.mkv = { ...c.mkv, tracks: [...c.mkv.tracks, ...subs] };
+    c.local = { ...m.local, tracks: m.local.tracks.filter((t) => t.type === "subtitle") };
+    c.subtitleSource = file;
+  }
+  return c;
+}
+function askConversion(m, file, labels) {
+  return new Promise((resolve) => {
+    let result = null;
+    dlg.addEventListener("close", () => resolve(result), { once: true });
+    const gb = (file.size / 1073741824).toFixed(1);
+    modal(
+      "Convert Dolby audio?",
+      "<p>This movie's audio is " +
+        labels.join(" and ") +
+        ". Most browsers, including Chrome, can't play it, so viewers would hear nothing.</p>" +
+        "<p>Convert the audio to AAC on this device? Video is copied unchanged and nothing is uploaded. " +
+        "The converted copy (about " +
+        gb +
+        " GB) stays in this browser's storage so it opens instantly next time.</p>" +
+        '<progress id="convertProgress" max="1" value="0" hidden></progress><small id="convertStatus"></small>' +
+        '<button class="primary">Convert audio</button><button type="button" id="skipConvert">Play original</button>',
+      async () => {
+        $("convertProgress").hidden = false;
+        $("skipConvert").textContent = "Cancel";
+        const started = performance.now();
+        try {
+          result = await converter.convert(
+            file,
+            m.match,
+            new Set(library.map((x) => x.converted).filter(Boolean)),
+            (p) => {
+              $("convertProgress").value = p;
+              const spent = (performance.now() - started) / 1000,
+                left = p > 0.02 ? (spent / p) * (1 - p) : null;
+              $("convertStatus").textContent =
+                Math.round(p * 100) +
+                "%" +
+                (left !== null ? " · about " + duration(Math.max(1, left)) + " left" : "");
+            },
+          );
+        } finally {
+          $("skipConvert").textContent = "Play original";
+          $("convertProgress").hidden = true;
+        }
+      },
+    );
+    $("skipConvert").onclick = () => {
+      if ($("skipConvert").textContent === "Cancel") converter.cancel();
+      else dlg.close();
+    };
+  });
+}
 function source(m) {
   if (!m.id) return "scene" + m.sample + ".mp4";
   const list = m.mkv ? mkv.patches(m.mkv, audioChoice) : [];
@@ -549,7 +646,7 @@ $("subtitleSelect").onchange = async () => {
 };
 function hostSubtitles(m) {
   if (!m.subtitles) {
-    const file = selectedFile(m.id),
+    const file = m.subtitleSource || selectedFile(m.id),
       tracks = m.local.tracks.filter(
         (t) => t.type === "subtitle" && mkv.textCodec(t.codec) && !t.encrypted,
       );
@@ -643,7 +740,8 @@ function select(m, s) {
 function snapshot() {
   if (missingMovie)
     return { media: { sample: 0 }, state: { id: 0, time: 0, playing: false } };
-  const { url, patchedUrl, local, subtitles, ...data } = media;
+  const { url, patchedUrl, local, subtitles, source, subtitleSource, ...data } =
+    media;
   return {
     media: data,
     state:
@@ -672,9 +770,8 @@ async function importMovie(file, expected) {
       return notify(
         "That file doesn’t match this history entry. Choose the original movie.",
       );
-    const m = add(file);
-    m.match = match;
-    await localSource(m, file);
+    const m = await prepareMovie(file, match, () => before === room);
+    if (!m) return;
     if (before !== room || dlg.open) return discard(m);
     if (missingMovie?.media.match === match) {
       const { state: s } = missingMovie;
@@ -1110,7 +1207,7 @@ function capture() {
     expires: Date.now() + 60000,
     messages: recent.map((m) => ({ ...m, votes: extras.votes(m.id) })),
     movie: room.create ? missingMovie || snapshot() : null,
-    file: room.create && media.url ? selectedFile(media.id) : null,
+    file: room.create && media.url ? media.source || selectedFile(media.id) : null,
   };
 }
 function lost(reason) {
@@ -1145,9 +1242,7 @@ async function restoreMovie(saved) {
   try {
     if (!saved.file || (await identify(saved.file)) !== m.match) throw Error();
     if (saved !== recovering) return;
-    const movie = add(saved.file);
-    movie.match = m.match;
-    await localSource(movie, saved.file);
+    const movie = await prepareMovie(saved.file, m.match, null);
     if (saved !== recovering) return discard(movie);
     library.unshift(movie);
     select(movie, { ...s, id: movie.id });
