@@ -407,6 +407,11 @@ export async function enter(
               }
               return;
             }
+            if (msg.type === "subtitles") {
+              if (Number.isSafeInteger(msg.track) && typeof msg.id === "string")
+                ui.receive(msg);
+              return;
+            }
             if (msg.type === "sync" && !c.control) return;
             if (msg.type === "sync") {
               delete msg.to;

@@ -46,6 +46,11 @@
           </button>
           <div id="fullReactions" hidden></div>
           <div id="loading" role="status" hidden>Buffering…</div>
+          <div id="captions" aria-live="off"></div>
+          <div id="trackMenu" hidden>
+            <label>Audio<select id="audioSelect"></select></label>
+            <label>Subtitles<select id="subtitleSelect"></select></label>
+          </div>
           <button id="big" aria-label="Play"><i data-lucide="play"></i></button>
           <div id="controls">
             <input
@@ -81,6 +86,8 @@
                 value="1"
                 aria-label="Volume"
               /><span id="time">0:00 / 0:30</span><b></b
+              ><button id="tracks" title="Audio and subtitles" hidden>
+                <i data-lucide="captions"></i></button
               ><button id="toggleChat" aria-label="Toggle chat overlay"></button
               ><button id="full" title="Fullscreen">
                 <i data-lucide="maximize"></i>

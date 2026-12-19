@@ -1366,3 +1366,58 @@ output {
       max(20px, env(safe-area-inset-top));
   }
 }
+#trackMenu {
+  position: absolute;
+  right: 16px;
+  bottom: 84px;
+  z-index: 5;
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  min-width: 220px;
+  max-width: calc(100% - 32px);
+  border-radius: 12px;
+  background: #181627e6;
+  backdrop-filter: blur(14px);
+  border: 1px solid #ffffff33;
+}
+#trackMenu label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+#trackMenu label[hidden] {
+  display: none;
+}
+#trackMenu select {
+  width: 100%;
+}
+#stage.idle #trackMenu {
+  opacity: 0;
+  pointer-events: none;
+}
+#captions {
+  position: absolute;
+  left: 5%;
+  right: 5%;
+  bottom: var(--above, 90px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  text-align: center;
+  pointer-events: none;
+  font-size: clamp(14px, 3.2vmin, 30px);
+  line-height: 1.3;
+  white-space: pre-line;
+  transition: bottom 0.25s;
+}
+#stage.idle #captions {
+  bottom: 5%;
+}
+#captions span {
+  background: #000000b8;
+  color: white;
+  padding: 1px 8px;
+  border-radius: 4px;
+}

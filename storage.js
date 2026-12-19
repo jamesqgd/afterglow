@@ -1,6 +1,13 @@
+import { applyPatches } from "./mkv.js";
 export const step = 1048576 - 28;
 export function selectedFile(id) {
   return files.get(id);
+}
+// Per-movie byte patches (audio track selection) applied after decryption.
+const patched = new Map();
+export function setPatches(id, list) {
+  if (list?.length) patched.set(id, list);
+  else patched.delete(id);
 }
 const files = new Map(),
   cache = new Map(),
@@ -21,17 +28,23 @@ const params = (i) => {
   new DataView(iv.buffer).setUint32(8, i);
   return { name: "AES-GCM", iv };
 };
+const MKV = ["video/x-matroska", "video/matroska", "video/mkv"];
 export function add(file) {
-  const type =
-    !file?.type || file.type === "application/octet-stream"
-      ? /\.mp4$/i.test(file?.name)
-        ? "video/mp4"
-        : /\.webm$/i.test(file?.name)
-          ? "video/webm"
-          : ""
-      : file.type;
-  if (!file?.size || !["video/mp4", "video/webm"].includes(type))
-    throw Error("Choose a nonempty MP4 or WebM.");
+  const generic = !file?.type || /^application\/(octet-stream|x-matroska)$/.test(file.type);
+  let type = generic
+    ? /\.mp4$/i.test(file?.name)
+      ? "video/mp4"
+      : /\.webm$/i.test(file?.name)
+        ? "video/webm"
+        : ""
+    : file.type;
+  if (MKV.includes(type) || (generic && /\.mkv$/i.test(file?.name)))
+    type = "video/x-matroska";
+  if (
+    !file?.size ||
+    !["video/mp4", "video/webm", "video/x-matroska"].includes(type)
+  )
+    throw Error("Choose a nonempty MP4, WebM or MKV.");
   const m = {
     name: file.name,
     size: file.size,
@@ -43,7 +56,9 @@ export function add(file) {
 }
 export function discard(m) {
   files.delete(m.id);
+  patched.delete(m.id);
   URL.revokeObjectURL(m.url);
+  if (m.patchedUrl) URL.revokeObjectURL(m.patchedUrl);
 }
 export function chunk(m, i) {
   if (!Number.isSafeInteger(i) || i < 0 || i * step >= m.size)
@@ -119,7 +134,9 @@ export async function stream(current, read, notify) {
           if (received.get(slot) === request) received.delete(slot);
           throw error;
         });
-      port.postMessage(new Uint8Array(plain), [plain]);
+      const view = new Uint8Array(plain);
+      if (patched.has(id)) applyPatches(view, i * step, patched.get(id));
+      port.postMessage(view, [plain]);
     } catch (err) {
       port.postMessage(null);
       if (current() === m) notify(err.message);

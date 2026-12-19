@@ -12,7 +12,9 @@ import {
   setVault,
   discard,
   selectedFile,
+  setPatches,
 } from "./storage.js";
+import * as mkv from "./mkv.js";
 import { checkpoint, forget, restore } from "./recovery.js";
 const $ = (id) => document.getElementById(id),
   v = $("movie"),
@@ -76,6 +78,8 @@ let credentials = null,
   missingMovie = null,
   recent = [];
 let pendingState,
+  audioChoice = null,
+  subtitleChoice = null,
   loadingTimer,
   scrubbing = false;
 const journal = watchHistory(
@@ -124,9 +128,12 @@ v.onerror = () => {
   loaded();
   if (media?.id)
     notify(
-      media.url
-        ? "This device cannot play the file. Try H.264 MP4."
-        : "Playback interrupted. Ask the host to reopen the video.",
+      (media.mkv && mkv.problems(media.mkv)) ||
+        (media.url
+          ? mkv.isMatroska(media.type)
+            ? "This device cannot play this MKV. Try H.264 video with AAC audio."
+            : "This device cannot play the file. Try H.264 MP4."
+          : "Playback interrupted. Ask the host to reopen the video."),
     );
 };
 const ready = stream(
@@ -389,10 +396,211 @@ function render() {
 function displayName(m) {
   return m.id
     ? m.name
-        .replace(/\.(mp4|webm)$/i, "")
+        .replace(/\.(mp4|webm|mkv)$/i, "")
         .replace(/_/g, " ")
         .replace(/([a-z])([A-Z])/g, "$1 $2")
     : m.name;
+}
+// MKV: probe tracks locally, pick a decodable audio track, extract text subtitles.
+const readFile = (file) => (start, end) =>
+  file.slice(start, end).arrayBuffer().then((b) => new Uint8Array(b));
+async function localSource(m, file) {
+  m.url = URL.createObjectURL(
+    file.type === m.type ? file : file.slice(0, file.size, m.type),
+  );
+  if (!mkv.isMatroska(m.type)) return;
+  try {
+    m.local = await mkv.probe(readFile(file), file.size);
+    m.mkv = mkv.summary(m.local);
+  } catch {
+    // Unreadable header: still try native playback.
+    m.mkv = null;
+  }
+}
+function source(m) {
+  if (!m.id) return "scene" + m.sample + ".mp4";
+  const list = m.mkv ? mkv.patches(m.mkv, audioChoice) : [];
+  if (m.url) {
+    if (!list.length) return m.url;
+    // Lazy Blob: the original file plus one-byte track-type patches.
+    const file = selectedFile(m.id),
+      parts = [];
+    let last = 0;
+    for (const p of [...list].sort((a, b) => a - b)) {
+      parts.push(file.slice(last, p), new Uint8Array([0x20]));
+      last = p + 1;
+    }
+    parts.push(file.slice(last));
+    if (m.patchedUrl) URL.revokeObjectURL(m.patchedUrl);
+    m.patchedUrl = URL.createObjectURL(new Blob(parts, { type: m.type }));
+    return m.patchedUrl;
+  }
+  setPatches(m.id, list);
+  return "stream/" + m.id + (list.length ? "?audio=" + audioChoice : "");
+}
+const subtitleTrack = v.addTextTrack("subtitles", "Subtitles");
+subtitleTrack.mode = "disabled";
+// Cues render in our own overlay so they clear the controls at any size.
+subtitleTrack.oncuechange = () => {
+  const lines = [...(subtitleTrack.activeCues || [])].map(
+    (cue) => {
+      const p = document.createElement("span");
+      p.append(cue.getCueAsHTML());
+      return p;
+    },
+  );
+  $("captions").replaceChildren(...lines);
+};
+new ResizeObserver(() => {
+  const stage = $("stage").getBoundingClientRect(),
+    bar = $("timeline").getBoundingClientRect();
+  if (bar.height)
+    $("captions").style.setProperty(
+      "--above",
+      Math.max(0, stage.bottom - bar.top + 10) + "px",
+    );
+}).observe($("stage"));
+function showSubtitles(cues, append = false) {
+  if (!append)
+    for (const cue of [...(subtitleTrack.cues || [])])
+      subtitleTrack.removeCue(cue);
+  for (const c of cues || []) {
+    const cue = new VTTCue(c.s, c.e, c.t);
+    subtitleTrack.addCue(cue);
+  }
+  subtitleTrack.mode = subtitleChoice === null ? "disabled" : "hidden";
+  if (subtitleChoice === null) $("captions").replaceChildren();
+}
+function renderTracks() {
+  const tracks = media?.mkv?.tracks || [],
+    audio = tracks.filter((t) => t.type === "audio"),
+    subs = tracks.filter((t) => t.type === "subtitle");
+  $("tracks").hidden = audio.length < 2 && !subs.length;
+  if ($("tracks").hidden) $("trackMenu").hidden = true;
+  const option = (value, text, disabled) => {
+    const o = document.createElement("option");
+    o.value = value;
+    o.textContent = text;
+    o.disabled = !!disabled;
+    return o;
+  };
+  $("audioSelect").replaceChildren(
+    ...audio.map((t, i) =>
+      option(
+        t.number,
+        mkv.label(t, i) + (mkv.supported(t) ? "" : " · unsupported here"),
+        !mkv.supported(t),
+      ),
+    ),
+  );
+  $("audioSelect").value = String(audioChoice);
+  $("audioSelect").parentElement.hidden = audio.length < 2;
+  $("subtitleSelect").replaceChildren(
+    option("", "Off"),
+    ...subs.map((t, i) =>
+      option(
+        t.number,
+        mkv.label(t, i) + (mkv.textCodec(t.codec) ? "" : " · not supported"),
+        !mkv.textCodec(t.codec),
+      ),
+    ),
+  );
+  $("subtitleSelect").value = subtitleChoice === null ? "" : String(subtitleChoice);
+  $("subtitleSelect").parentElement.hidden = !subs.length;
+}
+$("tracks").onclick = (e) => {
+  e.stopPropagation();
+  $("trackMenu").hidden = !$("trackMenu").hidden;
+};
+$("trackMenu").onclick = (e) => e.stopPropagation();
+$("audioSelect").onchange = () => {
+  const n = Number($("audioSelect").value);
+  if (!media?.mkv || n === audioChoice) return;
+  audioChoice = n;
+  // Each viewer chooses audio for themself, so only this player reloads.
+  const s = {
+    id: state().id,
+    time: v.currentTime,
+    playing: !v.paused,
+    at: room && !room.create && room.clockReady() ? room.hostTime() : NaN,
+  };
+  pendingState = s;
+  v.src = source(media);
+};
+$("subtitleSelect").onchange = async () => {
+  const value = $("subtitleSelect").value,
+    m = media;
+  subtitleChoice = value === "" ? null : Number(value);
+  showSubtitles(null);
+  if (subtitleChoice === null || !m?.mkv) return;
+  if (m.url) {
+    notify("Loading subtitles…");
+    try {
+      const all = await hostSubtitles(m);
+      if (media === m && subtitleChoice === Number(value))
+        showSubtitles(all.get(subtitleChoice));
+    } catch {
+      notify("Couldn't read subtitles from this MKV.");
+    }
+  } else {
+    notify("Loading subtitles from host…");
+    room?.send({ type: "subtitles", id: m.id, track: subtitleChoice });
+  }
+};
+function hostSubtitles(m) {
+  if (!m.subtitles) {
+    const file = selectedFile(m.id),
+      tracks = m.local.tracks.filter(
+        (t) => t.type === "subtitle" && mkv.textCodec(t.codec) && !t.encrypted,
+      );
+    m.subtitles = mkv
+      .extractSubtitles(readFile(file), file.size, m.local, tracks, () => !selectedFile(m.id))
+      .catch((e) => {
+        m.subtitles = null;
+        throw e;
+      });
+  }
+  return m.subtitles;
+}
+// Host → one guest, over the room's encrypted channel, in small batches.
+async function shareSubtitles(msg) {
+  const m = media;
+  if (!m?.url || !m.local || msg.id !== m.id || typeof msg.from !== "string")
+    return;
+  try {
+    const cues = (await hostSubtitles(m)).get(msg.track);
+    if (!cues || media !== m) return;
+    for (let i = 0; i === 0 || i < cues.length; i += 200)
+      room.send({
+        type: "cues",
+        id: m.id,
+        track: msg.track,
+        first: i === 0,
+        cues: cues.slice(i, i + 200),
+        to: msg.from,
+      });
+  } catch {}
+}
+function receiveCues(msg) {
+  if (
+    msg.id !== media?.id ||
+    msg.track !== subtitleChoice ||
+    !Array.isArray(msg.cues) ||
+    msg.cues.length > 200 ||
+    (subtitleTrack.cues?.length || 0) > 50000
+  )
+    return;
+  showSubtitles(
+    msg.cues.filter(
+      (c) =>
+        Number.isFinite(c?.s) &&
+        Number.isFinite(c.e) &&
+        c.e >= c.s &&
+        typeof c.t === "string" &&
+        c.t.length <= 1000,
+    ),
+    !msg.first,
+  );
 }
 function select(m, s) {
   viewing.reset();
@@ -414,7 +622,13 @@ function select(m, s) {
       " MB"
     : "Afterglow original";
   v.poster = m.id ? "" : "scene" + m.sample + ".png";
-  v.src = m.id ? m.url || "stream/" + m.id : "scene" + m.sample + ".mp4";
+  audioChoice = m.mkv ? mkv.defaultAudio(m.mkv.tracks) : null;
+  subtitleChoice = null;
+  showSubtitles(null);
+  renderTracks();
+  const issue = m.mkv && mkv.problems(m.mkv);
+  if (issue) setTimeout(() => media === m && notify(issue), 300);
+  v.src = source(m);
   pendingState = s || {
     id: m.id || m.sample,
     time: 0,
@@ -429,7 +643,7 @@ function select(m, s) {
 function snapshot() {
   if (missingMovie)
     return { media: { sample: 0 }, state: { id: 0, time: 0, playing: false } };
-  const { url, ...data } = media;
+  const { url, patchedUrl, local, subtitles, ...data } = media;
   return {
     media: data,
     state:
@@ -460,9 +674,8 @@ async function importMovie(file, expected) {
       );
     const m = add(file);
     m.match = match;
-    m.url = URL.createObjectURL(
-      file.type === m.type ? file : file.slice(0, file.size, m.type),
-    );
+    await localSource(m, file);
+    if (before !== room || dlg.open) return discard(m);
     if (missingMovie?.media.match === match) {
       const { state: s } = missingMovie;
       library.unshift(m);
@@ -670,6 +883,8 @@ $("compose").onsubmit = (e) => {
   $("message").value = "";
 };
 function receive(msg) {
+  if (msg.type === "subtitles" && room?.create) shareSubtitles(msg);
+  if (msg.type === "cues" && room && !room.create) receiveCues(msg);
   if (msg.type === "buffer") guard.status(msg);
   if (msg.type === "file") files.receive(msg);
   if (msg.type === "chat") chat(msg);
@@ -680,7 +895,7 @@ function receive(msg) {
     if (
       m.id &&
       /^[a-f0-9-]{36}$/.test(m.id) &&
-      ["video/mp4", "video/webm"].includes(m.type) &&
+      ["video/mp4", "video/webm", "video/x-matroska"].includes(m.type) &&
       Number.isSafeInteger(m.size) &&
       m.size > 0
     )
@@ -690,6 +905,7 @@ function receive(msg) {
           name: String(m.name),
           type: m.type,
           size: m.size,
+          mkv: mkv.isMatroska(m.type) ? mkv.validSummary(m.mkv, m.size) : null,
           match:
             typeof m.match === "string" && /^[a-f0-9]{64}$/.test(m.match)
               ? m.match
@@ -931,11 +1147,8 @@ async function restoreMovie(saved) {
     if (saved !== recovering) return;
     const movie = add(saved.file);
     movie.match = m.match;
-    movie.url = URL.createObjectURL(
-      saved.file.type === movie.type
-        ? saved.file
-        : saved.file.slice(0, movie.size, movie.type),
-    );
+    await localSource(movie, saved.file);
+    if (saved !== recovering) return discard(movie);
     library.unshift(movie);
     select(movie, { ...s, id: movie.id });
   } catch {
