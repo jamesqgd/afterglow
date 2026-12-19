@@ -25,6 +25,7 @@ export function bufferedAhead(v) {
 }
 export function prebuffer(v, current, movie, people, sync, guard, notify) {
   const reports = new Map(),
+    trends = new Map(),
     panel = $("healthPanel"),
     status = $("warmStatus");
   let batch = "",
@@ -81,6 +82,28 @@ export function prebuffer(v, current, movie, people, sync, guard, notify) {
       data.total <= 32
         ? data
         : null;
+    const now = performance.now();
+    let samples = trends.get(msg.from) || [];
+    const last = samples.at(-1);
+    // A jump to another scene or a gap in reports starts a fresh comparison.
+    if (
+      msg.seeking ||
+      msg.error ||
+      (last &&
+        (now - last.at > 5500 ||
+          msg.time < last.time - 0.5 ||
+          msg.time - last.time > (now - last.at) / 1000 + 1))
+    )
+      samples = [];
+    if (
+      !msg.seeking &&
+      !msg.error &&
+      (!samples.length || now - last.at >= 400)
+    ) {
+      samples.push({ at: now, time: msg.time, ahead: msg.ahead });
+      while (now - samples[0].at > 10500) samples.shift();
+    }
+    trends.set(msg.from, samples);
     reports.set(msg.from, {
       time: msg.time,
       ahead: msg.ahead,
@@ -193,7 +216,12 @@ export function prebuffer(v, current, movie, people, sync, guard, notify) {
           : now > deadline - 45000
             ? "Some browsers limit paused video. Lower the target or play now."
             : "Starts when everyone is ready. Cached means the selected window is verified on the viewer’s device."
-      : "Playable time ahead of each viewer. Speeds show the last 4 seconds.";
+      : (movie().converted
+          ? movie().reused
+            ? "Saved AAC copy ready. "
+            : "Audio conversion complete. "
+          : "") +
+        "Each guest reports playable time and download speed over the last 4 seconds.";
     $("warm").textContent = waiting
       ? "Play now"
       : v.paused
@@ -230,7 +258,7 @@ export function prebuffer(v, current, movie, people, sync, guard, notify) {
                 Math.round(100 * progress) +
                 "%" +
                 (p.id === "host"
-                  ? " · Local"
+                  ? " · Local file"
                   : movie().id
                     ? " · " + s.rate.toFixed(1) + " Mbps"
                     : "");
@@ -245,6 +273,40 @@ export function prebuffer(v, current, movie, people, sync, guard, notify) {
                   "/" +
                   s.cache.total +
                   " chunks verified";
+        const first = trends.get(p.id)?.[0];
+        if (
+          first &&
+          s &&
+          !late &&
+          !s.error &&
+          !s.seeking &&
+          s.at - first.at >= 2500
+        ) {
+          const trend = document.createElement("small");
+          trend.className = "bufferTrend";
+          const elapsed = Math.round((s.at - first.at) / 1000);
+          const delta = s.ahead - first.ahead;
+          const atEnd =
+            Number.isFinite(v.duration) &&
+            s.time + s.ahead >= v.duration - 0.15;
+          const label = atEnd
+            ? "Buffered to end"
+            : Math.abs(delta) < 1
+              ? "Steady"
+              : delta > 0
+                ? "Growing"
+                : "Shrinking";
+          trend.textContent =
+            label +
+            " · " +
+            seconds(first.ahead) +
+            " → " +
+            seconds(s.ahead) +
+            " in " +
+            elapsed +
+            "s";
+          row.append(trend);
+        }
         return row;
       }),
     );
@@ -296,7 +358,20 @@ export function prebuffer(v, current, movie, people, sync, guard, notify) {
     if (!r) return;
     const now = performance.now();
     if (!r.create) {
-      if (now - lastSent >= (remote ? 400 : 1000)) sendReport();
+      if (now - lastSent >= (remote ? 400 : 1000)) {
+        sendReport();
+        const line = $("viewerBuffer");
+        line.hidden = !movie().id;
+        if (!line.hidden)
+          line.textContent = v.error
+            ? "Playback error"
+            : v.seeking
+              ? "Seeking…"
+              : seconds(bufferedAhead(v)) +
+                " playable · " +
+                recentMbps().toFixed(1) +
+                " Mbps received";
+      }
       status.hidden = !remote;
       status.disabled = true;
       if (remote) {
@@ -379,6 +454,7 @@ export function prebuffer(v, current, movie, people, sync, guard, notify) {
     show,
     reset() {
       clear();
+      trends.clear();
       span = null;
       cache = null;
       lastSent = -Infinity;
@@ -388,6 +464,7 @@ export function prebuffer(v, current, movie, people, sync, guard, notify) {
     people() {
       const ids = new Set(people().map((p) => p.id));
       for (const key of reports.keys()) if (!ids.has(key)) reports.delete(key);
+      for (const key of trends.keys()) if (!ids.has(key)) trends.delete(key);
       $("health").hidden = !current()?.create;
     },
   };

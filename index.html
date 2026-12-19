@@ -97,6 +97,7 @@
           </div>
         </div>
         <button id="reselect" hidden></button>
+        <small id="preparing" role="status" hidden></small>
         <label id="landscapeSetting" hidden
           ><input type="checkbox" id="autoLandscape" checked /> Auto
           landscape</label
@@ -105,6 +106,7 @@
           <div>
             <h1 id="title">Twilight Ridge</h1>
             <small id="subtitle">Afterglow original</small>
+            <small id="viewerBuffer" hidden></small>
           </div>
           <b></b
           ><button id="health" hidden title="Room buffer health">
@@ -176,6 +178,16 @@
           </button>
         </div>
         <div id="library"></div>
+        <footer id="androidDownload" hidden>
+          <a
+            href="https://github.com/jamesqgd/afterglow/releases/download/v1.11.1/Afterglow.apk"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <i data-lucide="download"></i>Download Android APK
+          </a>
+          <small>v1.11.1 preview · GitHub</small>
+        </footer>
       </article>
     </main>
     <dialog id="dialog">

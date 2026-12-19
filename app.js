@@ -23,6 +23,7 @@ const $ = (id) => document.getElementById(id),
   v = $("movie"),
   dlg = $("dialog");
 const icons = () => lucide.createIcons();
+$("androidDownload").hidden = !!window.Android;
 function icon(id, name) {
   $(id).innerHTML = '<i data-lucide="' + name + '"></i>';
   icons();
@@ -77,6 +78,7 @@ const library = ["Twilight Ridge", "Northern Lights", "Ember Valley"].map(
 );
 const call = calls(() => room, notify, icon);
 let hostCode = "";
+let converting = null;
 let credentials = null,
   recovering = null,
   missingMovie = null,
@@ -158,6 +160,9 @@ const ready = stream(
 function state() {
   return {
     ...pre.state(),
+    ...(room?.create && converting?.room === room
+      ? { converting: converting.percent }
+      : {}),
     playing: !v.paused,
     held: guard.held(),
     at: performance.now(),
@@ -177,6 +182,16 @@ function sync() {
 }
 async function apply(s, force = false) {
   if (!s || s.id !== state().id) return;
+  if (room && !room.create) {
+    const label = $("preparing");
+    label.hidden =
+      !Number.isInteger(s.converting) || s.converting < 0 || s.converting > 100;
+    if (!label.hidden)
+      label.textContent =
+        "Host converting audio · " +
+        s.converting +
+        "% · New video hasn’t started streaming yet";
+  }
   pre.watch(s);
   guard.watch(s);
   if (!v.readyState) {
@@ -471,6 +486,7 @@ async function prepareMovie(file, match, ask) {
   const labels = await converter.dolbyOnly(m, file).catch(() => null);
   if (!labels) return m;
   let copy = await converter.cached(match);
+  const reused = !!copy;
   if (!copy && ask) {
     if (!ask()) return discard(m);
     copy = await askConversion(m, file, labels);
@@ -482,6 +498,7 @@ async function prepareMovie(file, match, ask) {
     }),
     c = add(converted);
   c.converted = match;
+  c.reused = reused;
   c.name = m.name;
   c.match = match;
   c.source = file;
@@ -516,6 +533,9 @@ function askConversion(m, file, labels) {
         '<button class="primary">Convert audio</button><button type="button" id="skipConvert">Play original</button>',
       async () => {
         $("convertProgress").hidden = false;
+        $("convertStatus").textContent =
+          "Preparing audio on this device. Sharing starts after conversion.";
+        converting = { room, percent: 0 };
         $("skipConvert").textContent = "Cancel";
         const started = performance.now();
         try {
@@ -525,17 +545,22 @@ function askConversion(m, file, labels) {
             new Set(library.map((x) => x.converted).filter(Boolean)),
             (p) => {
               $("convertProgress").value = p;
+              converting.percent = Math.min(99, Math.round(p * 100));
               const spent = (performance.now() - started) / 1000,
                 left = p > 0.02 ? (spent / p) * (1 - p) : null;
               $("convertStatus").textContent =
-                Math.round(p * 100) +
-                "%" +
+                "Converting audio · " +
+                converting.percent +
+                "% · " +
                 (left !== null
-                  ? " · about " + duration(Math.max(1, left)) + " left"
-                  : "");
+                  ? "about " + duration(Math.max(1, left)) + " left"
+                  : "estimating time") +
+                ". Sharing starts after conversion.";
             },
           );
         } finally {
+          converting = null;
+          $("convertStatus").textContent = "";
           $("skipConvert").textContent = "Play original";
           $("convertProgress").hidden = true;
         }
@@ -738,6 +763,8 @@ function receiveCues(msg) {
   );
 }
 function select(m, s) {
+  $("preparing").hidden = true;
+  $("viewerBuffer").hidden = true;
   pre.reset();
   viewing.reset();
   missingMovie = null;
@@ -758,7 +785,12 @@ function select(m, s) {
     ? (m.url ? "This device" : "Shared by host") +
       " · " +
       (m.size / 1048576).toFixed(1) +
-      " MB"
+      " MiB" +
+      (m.converted
+        ? m.url && m.reused
+          ? " · Saved AAC copy"
+          : " · Audio converted to AAC"
+        : "")
     : "Afterglow original";
   v.poster = m.id ? "" : "scene" + m.sample + ".png";
   audioChoice = m.mkv ? mkv.defaultAudio(m.mkv.tracks) : null;
@@ -1060,6 +1092,7 @@ function receive(msg) {
           name: String(m.name),
           type: m.type,
           size: m.size,
+          converted: !!m.converted,
           mkv: mkv.isMatroska(m.type) ? mkv.validSummary(m.mkv, m.size) : null,
           match:
             typeof m.match === "string" && /^[a-f0-9]{64}$/.test(m.match)
@@ -1118,6 +1151,8 @@ function receive(msg) {
     call.signal(msg).catch(() => notify("Unable to connect call."));
 }
 function reset(reason) {
+  $("preparing").hidden = true;
+  $("viewerBuffer").hidden = true;
   pre.reset();
   viewing.reset();
   if (dlg.open) dlg.close();

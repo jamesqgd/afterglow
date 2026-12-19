@@ -366,6 +366,39 @@ h2 {
   border: 1px solid #36363f;
   background: #1b1b22;
 }
+#androidDownload {
+  margin-top: 24px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 12px;
+}
+#androidDownload a {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 42px;
+  padding: 0 12px;
+  color: #d1d1dc;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  border: 1px solid var(--line);
+}
+#androidDownload a:hover,
+#androidDownload a:focus-visible {
+  color: var(--orange);
+  border-color: currentColor;
+}
+#androidDownload svg {
+  width: 15px;
+  height: 15px;
+}
+#androidDownload small {
+  font-size: 12px;
+}
 #library {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -1475,6 +1508,17 @@ output {
 }
 .healthRow + .healthRow {
   border-top: 1px solid var(--line);
+}
+.bufferTrend,
+#viewerBuffer,
+#preparing {
+  margin-top: 5px;
+  color: #bdb6dd;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+#preparing {
+  color: #ffad93;
 }
 .healthRow span {
   font-size: 14px;
