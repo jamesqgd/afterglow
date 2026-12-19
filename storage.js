@@ -1,4 +1,7 @@
 export const step = 1048576 - 28;
+export function selectedFile(id) {
+  return files.get(id);
+}
 const files = new Map(),
   cache = new Map(),
   received = new Map();

@@ -1244,3 +1244,24 @@ output {
     padding: 0 10px;
   }
 }
+#reconnect {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 18px;
+  background: #0c0c12ed;
+  flex-wrap: wrap;
+  padding: 20px;
+}
+#reselect {
+  margin: 12px auto;
+  background: var(--orange);
+  color: #221410;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  height: auto;
+  padding: 12px;
+}

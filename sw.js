@@ -1,5 +1,22 @@
 self.oninstall = () => self.skipWaiting();
 self.onactivate = (e) => e.waitUntil(self.clients.claim());
+// Tab handoff only. Never write room secrets or the File to persistent storage.
+const handoffs = new Map();
+self.addEventListener("message", (e) => {
+  const { kind, ticket, value } = e.data || {};
+  if (typeof ticket !== "string" || ticket.length !== 36) return;
+  const cached = handoffs.get(ticket);
+  if (kind === "checkpoint") {
+    if (cached) clearTimeout(cached.timer);
+    const timer = setTimeout(() => handoffs.delete(ticket), 60000);
+    handoffs.set(ticket, { value, timer, until: Date.now() + 60000 });
+  } else if (kind === "restore" || kind === "forget") {
+    if (cached) clearTimeout(cached.timer);
+    handoffs.delete(ticket);
+    if (kind === "restore")
+      e.ports[0]?.postMessage(cached?.until > Date.now() ? cached.value : null);
+  }
+});
 function ask(client, id, i) {
   return new Promise((resolve, reject) => {
     const c = new MessageChannel(),

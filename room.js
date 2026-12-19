@@ -18,7 +18,15 @@ const options = {
       : {})),
   config: rtc,
 };
-export async function enter(password, create, name, ui, allow, limit = 25) {
+export async function enter(
+  password,
+  create,
+  name,
+  ui,
+  allow,
+  limit = 25,
+  recovery = {},
+) {
   const material = await crypto.subtle.importKey(
     "raw",
     encode(password.normalize("NFC")),
@@ -66,7 +74,10 @@ export async function enter(password, create, name, ui, allow, limit = 25) {
   const peers = new Map(),
     pending = new Map();
   const peer = create ? new Peer(address, options) : new Peer(options);
-  const me = create ? "host" : crypto.randomUUID();
+  const me = create ? "host" : recovery.me || crypto.randomUUID();
+  const resumeToken = recovery.token || crypto.randomUUID();
+  let instance = recovery.instance || (create ? crypto.randomUUID() : null);
+  const grants = new Map(recovery.grants || []);
   let roster = [{ id: me, name }],
     closed = false,
     ready = false;
@@ -92,7 +103,7 @@ export async function enter(password, create, name, ui, allow, limit = 25) {
     for (const [id, c] of peers)
       if (id !== except && (!create || !msg.to || msg.to === id)) send(c, msg);
   }
-  let guestNumber = 0;
+  let guestNumber = recovery.number || 0;
   let clockTimer,
     offset = 0,
     best = Infinity,
@@ -129,6 +140,21 @@ export async function enter(password, create, name, ui, allow, limit = 25) {
   const room = {
     me,
     create,
+    recovery() {
+      const now = Date.now();
+      return {
+        me,
+        token: resumeToken,
+        instance,
+        number: guestNumber,
+        grants: [...grants]
+          .map(([t, g]) => [
+            t,
+            peers.has(g.id) ? { ...g, until: now + 60000 } : g,
+          ])
+          .filter(([, g]) => g.until > now),
+      };
+    },
     get limit() {
       return limit;
     },
@@ -145,15 +171,22 @@ export async function enter(password, create, name, ui, allow, limit = 25) {
     derive,
     grant(id, v) {
       if (create && peers.has(id)) {
-        peers.get(id).control = v;
+        const c = peers.get(id);
+        c.control = v;
+        if (c.token) grants.get(c.token).control = v;
         update();
       }
     },
     send: (msg) => broadcast({ ...msg, from: me }),
-    close() {
+    close(end = false) {
+      if (closed) return;
+      if (end && create) broadcast({ type: "ended" });
       clearInterval(clockTimer);
       closed = true;
-      peer.destroy();
+      if (end && create) {
+        peer.disconnect();
+        setTimeout(() => peer.destroy(), 200);
+      } else peer.destroy();
       key.fill(0);
       for (const p of pending.values()) p.reject(Error("Disconnected"));
       pending.clear();
@@ -180,9 +213,12 @@ export async function enter(password, create, name, ui, allow, limit = 25) {
         reject(Error(reason));
       }
     }
-    const timeout = setTimeout(() => {
-      if (!ready) fail("Could not connect. Check the room code and network.");
-    }, 20000);
+    const timeout = setTimeout(
+      () => {
+        if (!ready) fail("Could not connect. Check the room code and network.");
+      },
+      recovery.instance ? 8500 : 20000,
+    );
     function success() {
       clearTimeout(timeout);
       ready = true;
@@ -200,6 +236,7 @@ export async function enter(password, create, name, ui, allow, limit = 25) {
         if (closed) return;
         if (!create) return fail("The host disconnected.");
         if (peers.get(c.user) === c) {
+          if (c.token) grants.get(c.token).until = Date.now() + 60000;
           peers.delete(c.user);
           update();
         }
@@ -230,6 +267,8 @@ export async function enter(password, create, name, ui, allow, limit = 25) {
               type: "auth",
               me,
               name,
+              instance,
+              token: create ? undefined : resumeToken,
               role: create ? "host" : "guest",
             });
             return;
@@ -237,6 +276,10 @@ export async function enter(password, create, name, ui, allow, limit = 25) {
           if (msg.session !== c.session || msg.seq !== ++c.received)
             return c.close();
           if (!c.user) {
+            if (instance && msg.instance && instance !== msg.instance)
+              return c.close();
+            if (!create && instance && msg.instance !== instance)
+              return c.close();
             if (
               msg.type !== "auth" ||
               typeof msg.me !== "string" ||
@@ -249,12 +292,29 @@ export async function enter(password, create, name, ui, allow, limit = 25) {
               peers.size >= 7
             )
               return c.close();
-            c.control = allow;
+            if (!create) instance = msg.instance;
+            const token =
+              create && typeof msg.token === "string" && msg.token.length === 36
+                ? msg.token
+                : null;
+            const grant = token && grants.get(token);
+            if (grant && peers.has(grant.id)) return c.close();
+            const previous = grant && grant.until > Date.now() ? grant : null;
+            c.token = token;
+            c.control = previous ? previous.control : allow;
             c.offers = new Map();
             c.user = msg.me;
+            const number = create ? previous?.number || ++guestNumber : 0;
             c.display = create
-              ? "#" + ++guestNumber + " " + msg.name.slice(0, 22)
+              ? "#" + number + " " + msg.name.slice(0, 22)
               : msg.name.slice(0, 22);
+            if (token)
+              grants.set(token, {
+                control: c.control,
+                id: c.user,
+                number,
+                until: Date.now() + 60000,
+              });
             peers.set(c.user, c);
             if (create) {
               update();
@@ -264,6 +324,10 @@ export async function enter(password, create, name, ui, allow, limit = 25) {
               measure(c);
               clockTimer = setInterval(() => measure(c), 10000);
             }
+            return;
+          }
+          if (!create && msg.type === "ended") {
+            ui.ended?.();
             return;
           }
           if (create && msg.type === "ping") {

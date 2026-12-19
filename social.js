@@ -348,6 +348,9 @@ export function social(current, notify, sendChat, setup) {
     close,
     receive,
     decorate,
+    votes(id) {
+      return [...(messages.get(id)?.votes || [])];
+    },
     show(chat) {
       close();
       $("quick").hidden = !current() || !chat;

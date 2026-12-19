@@ -4,7 +4,15 @@ import { bufferingGuard } from "./buffering.js";
 import { calls } from "./call.js";
 import { social } from "./social.js";
 import { attachments } from "./files.js";
-import { add, random, stream, setVault, discard } from "./storage.js";
+import {
+  add,
+  random,
+  stream,
+  setVault,
+  discard,
+  selectedFile,
+} from "./storage.js";
+import { checkpoint, forget, restore } from "./recovery.js";
 const $ = (id) => document.getElementById(id),
   v = $("movie"),
   dlg = $("dialog");
@@ -62,6 +70,10 @@ const library = ["Twilight Ridge", "Northern Lights", "Ember Valley"].map(
 );
 const call = calls(() => room, notify, icon);
 let hostCode = "";
+let credentials = null,
+  recovering = null,
+  missingMovie = null,
+  recent = [];
 let pendingState,
   loadingTimer,
   scrubbing = false;
@@ -385,6 +397,8 @@ function displayName(m) {
     : m.name;
 }
 function select(m, s) {
+  missingMovie = null;
+  $("reselect").hidden = true;
   guard.reset();
   v.preload = "metadata";
   scrubbing = false;
@@ -414,6 +428,8 @@ function select(m, s) {
   render();
 }
 function snapshot() {
+  if (missingMovie)
+    return { media: { sample: 0 }, state: { id: 0, time: 0, playing: false } };
   const { url, ...data } = media;
   return {
     media: data,
@@ -448,6 +464,13 @@ async function importMovie(file, expected) {
     m.url = URL.createObjectURL(
       file.type === m.type ? file : file.slice(0, file.size, m.type),
     );
+    if (missingMovie?.media.match === match) {
+      const { state: s } = missingMovie;
+      library.unshift(m);
+      select(m, { ...s, id: m.id, playing: false });
+      room?.send({ type: "media", ...snapshot() });
+      return;
+    }
     journal.select(m);
     if (dlg.open)
       dlg.addEventListener(
@@ -491,6 +514,7 @@ const files = attachments(
   () => setup(true),
 );
 function empty() {
+  recent = [];
   files.clear();
   extras.clear();
   $("overlay").replaceChildren();
@@ -605,18 +629,23 @@ $("toggleChat").onclick = () => {
   notify($("overlay").hidden ? "Chat overlay hidden" : "Chat overlay on");
 };
 overlaySetting();
-function chat({ from, text, id, gif, attachment }) {
+function chat({ from, text, id, gif, attachment }, restoredLabel) {
   if (typeof text !== "string" || text.length > 500) return;
   $("feed").querySelector(".empty")?.remove();
   const p = document.createElement("p"),
     span = document.createElement("span");
   span.textContent =
+    restoredLabel ||
     (from === "host" ? "Host · " : "") +
-    (people.find((p) => p.id === from)?.name || "Guest");
+      (people.find((p) => p.id === from)?.name || "Guest");
+  if (!attachment) {
+    recent.push({ from, text, id, gif, label: span.textContent });
+    if (recent.length > 100) recent.shift();
+  }
   p.append(span, document.createTextNode(text));
   $("feed").append(p);
   $("feed").scrollTop = $("feed").scrollHeight;
-  if (!$("overlay").hidden) {
+  if (!restoredLabel && !$("overlay").hidden) {
     const line = p.cloneNode(true);
     $("overlay").append(line);
     if ($("overlay").children.length > 3) $("overlay").firstChild.remove();
@@ -694,13 +723,20 @@ function receive(msg) {
     call.signal(msg).catch(() => notify("Unable to connect call."));
 }
 function reset(reason) {
+  if (dlg.open) dlg.close();
+  recovering = null;
+  credentials = null;
+  forget();
+  $("reconnect").hidden = true;
+  $("reselect").hidden = true;
+  missingMovie = null;
   journal.save();
   guard.reset();
-  const guest = room && !room.create;
+  const guest = (room && !room.create) || !!(media.id && !media.url);
   $("message").value = "";
   hostCode = "";
   call.leave();
-  room?.close();
+  room?.close(true);
   room = null;
   setVault(null);
   window.Android?.active(false);
@@ -767,19 +803,13 @@ function setup(create) {
       if (!create && (await ready) === false)
         throw Error("Use HTTPS and enable service workers for streaming.");
       const changed = create && allow !== (localStorage.control === "true");
-      const r = await enter(
-        pass,
-        create,
-        nick,
-        { people: roster, receive, snapshot, error: reset, notify },
-        allow,
-        limit,
-      );
+      const r = await enter(pass, create, nick, callbacks(), allow, limit);
       journal.save();
       if (create && media.url && !$("shareSelected")?.checked)
         select(library.find((m) => m.sample === 0));
       $("message").value = "";
       hostCode = create ? pass : "";
+      credentials = { pass, create, nick, allow };
       room = r;
       if (create) localStorage.attachmentLimit = String(limit);
       setVault(r.derive);
@@ -788,6 +818,7 @@ function setup(create) {
       $("pass").value = "";
       window.Android?.active(true);
       update();
+      checkpoint(capture());
       setTimeout(
         () =>
           notify(
@@ -842,3 +873,156 @@ window.closeRoom = () => reset();
 select(library[0]);
 update();
 window.stopCall = call.leave;
+
+function callbacks() {
+  return {
+    people: roster,
+    receive,
+    snapshot,
+    notify,
+    ended: () => reset("The host ended the room."),
+    error: lost,
+  };
+}
+function capture() {
+  if (recovering) return recovering;
+  if (!room || !credentials) return null;
+  return {
+    ...credentials,
+    limit: room.limit,
+    identity: room.recovery(),
+    expires: Date.now() + 60000,
+    messages: recent.map((m) => ({ ...m, votes: extras.votes(m.id) })),
+    movie: room.create ? missingMovie || snapshot() : null,
+    file: room.create && media.url ? selectedFile(media.id) : null,
+  };
+}
+function lost(reason) {
+  const saved = capture();
+  if (!saved?.identity.instance || recovering) return reset(reason);
+  journal.save();
+  call.leave();
+  room.close();
+  room = null;
+  guard.reset();
+  setVault(null);
+  files.clear();
+  v.pause();
+  reconnect(saved, false);
+}
+function busy(text) {
+  $("reconnect").hidden = false;
+  $("reconnectLabel").textContent = text;
+}
+$("cancelRecovery").onclick = () => reset("Reconnection cancelled.");
+$("reselect").onclick = () => choose(missingMovie?.media.match);
+async function restoreMovie(saved) {
+  if (!saved.create) return;
+  const { media: m, state: s } = saved.movie;
+  if (!m.id) {
+    select(
+      library.find((x) => x.sample === m.sample),
+      s,
+    );
+    return;
+  }
+  try {
+    if (!saved.file || (await identify(saved.file)) !== m.match) throw Error();
+    if (saved !== recovering) return;
+    const movie = add(saved.file);
+    movie.match = m.match;
+    movie.url = URL.createObjectURL(
+      saved.file.type === movie.type
+        ? saved.file
+        : saved.file.slice(0, movie.size, movie.type),
+    );
+    library.unshift(movie);
+    select(movie, { ...s, id: movie.id });
+  } catch {
+    if (saved !== recovering) return;
+    missingMovie = saved.movie;
+    $("reselect").textContent =
+      "Reselect " + displayName(m) + " · " + duration(s.time);
+    $("reselect").hidden = false;
+  }
+}
+async function reconnect(saved, reload) {
+  recovering = saved;
+  busy(saved?.create ? "Restoring your room…" : "Reconnecting to the host…");
+  if (!saved || !saved.identity?.instance || saved.expires <= Date.now())
+    return reset("Room recovery expired. Please enter the code again.");
+  if (reload) {
+    await ready;
+    if (recovering !== saved) return;
+    if (saved.create) await restoreMovie(saved);
+  }
+  let attempt = 0;
+  while (recovering === saved && Date.now() < saved.expires) {
+    if (attempt++ || !reload)
+      await new Promise((resolve) =>
+        setTimeout(resolve, Math.min(3000, 450 * attempt)),
+      );
+    if (recovering !== saved) return;
+    const { pass, create, nick, allow, identity, limit } = saved;
+    try {
+      const r = await enter(
+        pass,
+        create,
+        nick,
+        callbacks(),
+        allow,
+        limit,
+        identity,
+      );
+      if (recovering !== saved) {
+        r.close();
+        return;
+      }
+      recovering = null;
+      credentials = { pass, create, nick, allow };
+      name = nick;
+      hostCode = create ? pass : "";
+      room = r;
+      setVault(r.derive);
+      $("reconnect").hidden = true;
+      window.Android?.active(true);
+      update();
+      for (const m of saved.messages || []) {
+        chat(m, m.label);
+        for (const [from, emoji] of m.votes)
+          extras.receive({ type: "reaction", id: m.id, from, emoji });
+      }
+      checkpoint(capture());
+      notify(
+        missingMovie
+          ? "Room restored. Reselect your movie to continue."
+          : "Room reconnected.",
+      );
+      return;
+    } catch {
+      if (recovering === saved)
+        busy(
+          create
+            ? "Restoring your room…"
+            : "Waiting for the host to reconnect…",
+        );
+    }
+  }
+  if (recovering === saved)
+    reset("Could not reconnect. Please enter the room code again.");
+}
+setInterval(() => checkpoint(capture()), 8000);
+window.addEventListener("pagehide", () => {
+  checkpoint(capture(), true);
+  room?.close();
+});
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted && room) reset("Room disconnected. Rejoin with the code.");
+});
+const handoff = restore();
+if (handoff) {
+  busy("Restoring your room…");
+  handoff.then((saved) => {
+    if (!$("reconnect").hidden) reconnect(saved, true);
+  });
+}
