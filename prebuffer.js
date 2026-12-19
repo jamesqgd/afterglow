@@ -137,14 +137,22 @@ export function prebuffer(v, current, movie, people, sync, guard, notify) {
       cache = null;
       if (next) {
         const r = current();
-        prime(
-          movie(),
-          s.span,
-          (m, i) => r.read(m, i),
-          (done, total, reason) => {
-            cache = { done, total, reason };
-          },
-        );
+        // Resuming in a playable range needs no new encrypted range fetch.
+        // Keep the existing pinned blocks available for subsequent reads.
+        const readyHere =
+          !v.seeking &&
+          v.readyState >= 3 &&
+          Math.abs(v.currentTime - s.time) <= 0.08 &&
+          bufferedAhead(v) >= s.goal;
+        if (!readyHere)
+          prime(
+            movie(),
+            s.span,
+            (m, i) => r.read(m, i),
+            (done, total, reason) => {
+              cache = { done, total, reason };
+            },
+          );
       } else cancelWarm(s.playing);
     }
     remote = next;

@@ -180,6 +180,7 @@ function control() {
 function sync() {
   if (room && allowed) room.send({ type: "sync", ...state() });
 }
+let rateTimer;
 async function apply(s, force = false) {
   if (!s || s.id !== state().id) return;
   if (room && !room.create) {
@@ -210,10 +211,28 @@ async function apply(s, force = false) {
   // Avoid repeatedly abandoning an in-flight seek on a slow stream.
   const catchingUp =
     s.playing && !force && !v.paused && (v.seeking || v.readyState < 3);
+  const drift = target - v.currentTime;
+  // Seeking even a fraction of a second can restart an MKV range request.
+  // Correct small clock errors gradually, only within playable data.
+  const smooth =
+    !force &&
+    s.playing &&
+    !catchingUp &&
+    Math.abs(drift) <= 0.85 &&
+    bufferedAhead(v) > 1.5;
+  const rate =
+    smooth && Math.abs(drift) > 0.07
+      ? 1 + Math.max(-0.06, Math.min(0.06, drift / 2.5))
+      : 1;
+  if (v.playbackRate !== rate) v.playbackRate = rate;
+  clearTimeout(rateTimer);
+  if (rate !== 1)
+    rateTimer = setTimeout(() => {
+      v.playbackRate = 1;
+    }, 2500);
   if (
-    force ||
-    (!catchingUp &&
-      Math.abs(target - v.currentTime) > (s.playing ? 0.24 : 0.08))
+    (force && Math.abs(drift) > 0.08) ||
+    (!smooth && !catchingUp && Math.abs(drift) > (s.playing ? 0.24 : 0.08))
   )
     v.currentTime = target;
   // Retry on every host heartbeat so a guest never stays paused while the
@@ -249,6 +268,12 @@ async function toggle() {
   if (pre.waiting()) return notify("The host is pre-buffering the room.");
   guard.manual();
   if (v.paused) {
+    // The host may need a pre-buffer round. Starting here as well would
+    // immediately pause the guest again when the host acknowledges it.
+    if (room && !room.create && !waiting) {
+      room.send({ type: "sync", ...state(), playing: true });
+      return;
+    }
     if (pre.start()) return;
     try {
       await v.play();
@@ -259,8 +284,27 @@ async function toggle() {
   waiting = false;
   sync();
 }
-for (const id of ["big", "play", "movie"]) $(id).onclick = toggle;
+for (const id of ["big", "play"]) $(id).onclick = toggle;
+let lastTouch = -Infinity;
+v.addEventListener(
+  "touchstart",
+  () => {
+    lastTouch = performance.now();
+  },
+  { passive: true },
+);
+v.onclick = (event) => {
+  if (
+    !v.paused &&
+    (event.pointerType === "touch" ||
+      event.sourceCapabilities?.firesTouchEvents ||
+      performance.now() - lastTouch < 800)
+  )
+    return reveal();
+  toggle();
+};
 v.onplay = v.onpause = () => {
+  if (v.paused) v.playbackRate = 1;
   if (v.paused) loaded();
   else reveal();
   $("big").hidden = !v.paused;
@@ -763,6 +807,7 @@ function receiveCues(msg) {
   );
 }
 function select(m, s) {
+  v.playbackRate = 1;
   $("preparing").hidden = true;
   $("viewerBuffer").hidden = true;
   pre.reset();
@@ -1151,6 +1196,7 @@ function receive(msg) {
     call.signal(msg).catch(() => notify("Unable to connect call."));
 }
 function reset(reason) {
+  v.playbackRate = 1;
   $("preparing").hidden = true;
   $("viewerBuffer").hidden = true;
   pre.reset();
