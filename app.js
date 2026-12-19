@@ -1,4 +1,5 @@
 import { enter } from "./room.js";
+import { landscape } from "./landscape.js";
 import { identify, watchHistory } from "./history.js";
 import { bufferingGuard } from "./buffering.js";
 import { calls } from "./call.js";
@@ -291,11 +292,8 @@ if (
   +localStorage.volume <= 1
 )
   v.volume = +localStorage.volume;
-$("full").onclick = () =>
-  document.fullscreenElement
-    ? document.exitFullscreen()
-    : $("stage").requestFullscreen?.() || v.webkitEnterFullscreen?.();
 let idle;
+const viewing = landscape(v, icon, reveal);
 function reveal() {
   clearTimeout(idle);
   $("stage").classList.remove("idle");
@@ -397,6 +395,7 @@ function displayName(m) {
     : m.name;
 }
 function select(m, s) {
+  viewing.reset();
   missingMovie = null;
   $("reselect").hidden = true;
   guard.reset();
@@ -723,6 +722,7 @@ function receive(msg) {
     call.signal(msg).catch(() => notify("Unable to connect call."));
 }
 function reset(reason) {
+  viewing.reset();
   if (dlg.open) dlg.close();
   recovering = null;
   credentials = null;
@@ -987,6 +987,7 @@ async function reconnect(saved, reload) {
       $("reconnect").hidden = true;
       window.Android?.active(true);
       update();
+      viewing.auto();
       for (const m of saved.messages || []) {
         chat(m, m.label);
         for (const [from, emoji] of m.votes)

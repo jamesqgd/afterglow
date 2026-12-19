@@ -1265,3 +1265,104 @@ output {
   height: auto;
   padding: 12px;
 }
+#landscapeSetting {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  width: fit-content;
+  font-size: 13px;
+  color: #cbcad5;
+  padding: 10px 0 0;
+}
+#autoLandscape {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--orange);
+  margin: 0;
+}
+#returnRoom {
+  position: absolute;
+  top: 12px;
+  left: 14px;
+  background: #101014c9;
+  font-size: 13px;
+  gap: 4px;
+  height: 40px;
+  padding: 0 14px 0 8px;
+  border: 1px solid #ffffff26;
+}
+#stage.idle #returnRoom {
+  opacity: 0;
+  pointer-events: none;
+}
+.cinema,
+.cinema body {
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: black;
+}
+.cinema #stage {
+  position: fixed;
+  inset: 0;
+  z-index: 9;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  aspect-ratio: auto;
+  border-radius: 0;
+  touch-action: manipulation;
+}
+.cinema #stage:not(.idle) #fullReactions {
+  display: flex;
+  top: 12px;
+}
+.cinema #stage #controls {
+  padding: 48px max(20px, env(safe-area-inset-right))
+    max(8px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+}
+.cinema #stage #controls .row {
+  gap: 12px;
+}
+.cinema #stage #controls button {
+  min-width: 38px;
+  min-height: 40px;
+}
+.cinema #stage #controls #back,
+.cinema #stage #controls #forward {
+  display: flex;
+}
+.cinema #stage #time {
+  font-size: 13px;
+}
+.cinema #loading {
+  left: 50%;
+  top: 35%;
+  transform: translate(-50%, -50%);
+}
+.cinema #overlay {
+  bottom: 80px;
+}
+.cinema #stage:has(#hold:not([hidden])) #fullReactions {
+  display: none;
+}
+.cinema #hold {
+  left: auto;
+  right: 10px;
+  transform: none;
+  max-width: calc(100% - 175px);
+}
+@media (orientation: portrait) {
+  .cinema #stage {
+    width: 100vh;
+    width: 100dvh;
+    height: 100vw;
+    inset: 0 auto auto 100vw;
+    transform-origin: 0 0;
+    transform: rotate(90deg);
+  }
+  .cinema #stage #controls {
+    padding: 48px max(20px, env(safe-area-inset-bottom)) 8px
+      max(20px, env(safe-area-inset-top));
+  }
+}

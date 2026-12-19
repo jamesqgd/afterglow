@@ -41,6 +41,9 @@
           ></video>
           <div id="overlay"></div>
           <div id="bursts" aria-hidden="true"></div>
+          <button id="returnRoom" hidden>
+            <i data-lucide="chevron-left"></i>Return to room
+          </button>
           <div id="fullReactions" hidden></div>
           <div id="loading" role="status" hidden>Buffering…</div>
           <button id="big" aria-label="Play"><i data-lucide="play"></i></button>
@@ -86,6 +89,10 @@
           </div>
         </div>
         <button id="reselect" hidden></button>
+        <label id="landscapeSetting" hidden
+          ><input type="checkbox" id="autoLandscape" checked /> Auto
+          landscape</label
+        >
         <div class="row info">
           <div>
             <h1 id="title">Twilight Ridge</h1>
