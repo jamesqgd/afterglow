@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Afterglow · Watch together</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <nav>
+        <strong
+          ><svg width="36" height="36" viewBox="0 0 40 40">
+            <path
+              fill="#ff704e"
+              d="M5 9Q5 1 12 5L34 17Q40 20 34 24L12 36Q5 39 5 31Z"
+            />
+            <path fill="#ffb38a" d="M5 8Q5 3 11 5L25 13L5 25Z" />
+            <path fill="#131317" d="M14 14L25 20L14 26Z" /></svg
+          >Afterglow</strong
+        >
+        <button id="join"><i data-lucide="log-in"></i>Join room</button
+        ><button class="primary" id="create">
+          <i data-lucide="plus"></i>Create room</button
+        ><button id="profile" title="Edit display name">Y</button>
+      </nav>
+    </header>
+    <main>
+      <section>
+        <div id="stage">
+          <video
+            id="movie"
+            playsinline
+            preload="metadata"
+            poster="scene0.png"
+            src="scene0.mp4"
+          ></video>
+          <div id="overlay"></div>
+          <div id="bursts" aria-hidden="true"></div>
+          <div id="fullReactions" hidden></div>
+          <div id="loading" role="status" hidden>Buffering…</div>
+          <button id="big" aria-label="Play"><i data-lucide="play"></i></button>
+          <div id="controls">
+            <input
+              id="timeline"
+              type="range"
+              value="0"
+              step=".01"
+              aria-label="Seek"
+            />
+            <div class="row">
+              <button id="play" title="Play"><i data-lucide="play"></i></button
+              ><button
+                id="back"
+                title="Back 10 seconds (←)"
+                aria-label="Back 10 seconds"
+              >
+                <i data-lucide="rotate-ccw"></i><small>10</small>
+              </button>
+              <button
+                id="forward"
+                title="Forward 10 seconds (→)"
+                aria-label="Forward 10 seconds"
+              >
+                <i data-lucide="rotate-cw"></i><small>10</small>
+              </button>
+              <button id="sound" title="Mute (M)">
+                <i data-lucide="volume-2"></i></button
+              ><input
+                type="range"
+                id="volume"
+                max="1"
+                step=".01"
+                value="1"
+                aria-label="Volume"
+              /><span id="time">0:00 / 0:30</span><b></b
+              ><button id="toggleChat" aria-label="Toggle chat overlay"></button
+              ><button id="full" title="Fullscreen">
+                <i data-lucide="maximize"></i>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="row info">
+          <div>
+            <h1 id="title">Twilight Ridge</h1>
+            <small id="subtitle">Afterglow original</small>
+          </div>
+          <b></b
+          ><span id="status"
+            ><i data-lucide="lock-keyhole"></i> End-to-end encrypted</span
+          >
+        </div>
+      </section>
+      <aside>
+        <div class="row top">
+          <button id="chatTab" class="active">
+            <i data-lucide="message-circle"></i>Chat</button
+          ><button id="peopleTab">
+            <i data-lucide="users"></i><span id="count">1</span></button
+          ><b></b
+          ><button id="call"><i data-lucide="video"></i>Video call</button>
+        </div>
+        <div id="calls" hidden>
+          <div id="tiles"></div>
+          <div class="row">
+            <button id="mic" title="Mute mic"></button
+            ><button id="cam" title="Disable camera"></button
+            ><button id="hang" title="Leave call">
+              <i data-lucide="phone-off"></i>
+            </button>
+          </div>
+        </div>
+        <div id="feed" role="log" aria-label="Room chat"></div>
+        <div id="members" hidden></div>
+        <div id="quick" hidden></div>
+        <div id="picker" hidden></div>
+        <form id="compose">
+          <button
+            type="button"
+            id="attach"
+            title="Attach a file (25 MiB max)"
+            aria-label="Attach a file"
+          >
+            <i data-lucide="paperclip"></i>
+          </button>
+          <button type="button" id="emojiMenu" title="Emoji" aria-label="Emoji">
+            <i data-lucide="smile"></i>
+          </button>
+          <button type="button" id="gifMenu" title="Share a GIF">GIF</button>
+          <input
+            id="message"
+            placeholder="Send a message..."
+            maxlength="500"
+            autocomplete="off"
+            aria-label="Chat message"
+          /><button title="Send"><i data-lucide="send-horizontal"></i></button>
+        </form>
+      </aside>
+      <article>
+        <div class="row">
+          <h2>Video library</h2>
+          <b></b
+          ><span id="local"><i data-lucide="monitor"></i> From this device</span
+          ><button id="upload" class="primary">
+            <i data-lucide="upload"></i>Add video
+          </button>
+        </div>
+        <div id="library"></div>
+      </article>
+    </main>
+    <dialog id="dialog">
+      <button id="close" aria-label="Close"><i data-lucide="x"></i></button>
+      <h2 id="heading"></h2>
+      <form id="fields"></form>
+    </dialog>
+    <output hidden></output>
+    <script src="icons.js"></script>
+    <script src="box.js"></script>
+    <script src="peer.js"></script>
+    <script src="config.js"></script>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

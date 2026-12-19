@@ -1,0 +1,121 @@
+export const step = 1048576 - 28;
+const files = new Map(),
+  cache = new Map(),
+  received = new Map();
+
+export const random = (n) => crypto.getRandomValues(new Uint8Array(n));
+export const b64 = (a) => btoa(String.fromCharCode(...a));
+export const bytes = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+let derive;
+export function setVault(fn) {
+  derive = fn;
+  cache.clear();
+  received.clear();
+}
+const key = (m) => derive(m.id);
+const params = (i) => {
+  const iv = new Uint8Array(12);
+  new DataView(iv.buffer).setUint32(8, i);
+  return { name: "AES-GCM", iv };
+};
+export function add(file) {
+  if (!file?.size || !["video/mp4", "video/webm"].includes(file.type))
+    throw Error("Choose a nonempty MP4 or WebM.");
+  const m = {
+    name: file.name,
+    size: file.size,
+    type: file.type,
+    id: crypto.randomUUID(),
+  };
+  files.set(m.id, file);
+  return m;
+}
+export function chunk(m, i) {
+  if (!Number.isSafeInteger(i) || i < 0 || i * step >= m.size)
+    throw Error("Invalid range");
+  let id = m.id + "/" + i;
+  if (!cache.has(id)) {
+    if (cache.size >= 8) cache.delete(cache.keys().next().value);
+    cache.set(
+      id,
+      load(m, i).catch((err) => {
+        cache.delete(id);
+        throw err;
+      }),
+    );
+  }
+  return cache.get(id);
+}
+async function load(m, i) {
+  const start = i * step,
+    end = Math.min(m.size, start + step);
+  if (files.has(m.id)) {
+    const plain = await files.get(m.id).slice(start, end).arrayBuffer();
+    if (plain.byteLength !== end - start) throw Error("Local file changed.");
+    const iv = random(12),
+      cipher = await crypto.subtle.encrypt(
+        { ...params(i), iv, additionalData: params(i).iv },
+        await key(m),
+        plain,
+      );
+    const packet = new Uint8Array(cipher.byteLength + 12);
+    packet.set(iv);
+    packet.set(new Uint8Array(cipher), 12);
+    return packet.buffer;
+  }
+  throw Error("Local file unavailable.");
+}
+export async function stream(current, read, notify) {
+  if (!navigator.serviceWorker)
+    throw Error("Streaming requires HTTPS or localhost.");
+  navigator.serviceWorker.onmessage = async (e) => {
+    const { id, i } = e.data,
+      m = current(),
+      port = e.ports[0];
+    if (!m || m.id !== id) return port.postMessage(null);
+    if (i === -1) return port.postMessage({ step, size: m.size, type: m.type });
+    try {
+      // Browser metadata probes and seeks can request the same range concurrently.
+      // Keep only ciphertext, and discard the cache on room changes.
+      const slot = id + "/" + i;
+      if (!received.has(slot)) {
+        if (received.size >= 6) received.delete(received.keys().next().value);
+        const request = read(m, i);
+        received.set(slot, request);
+        request.catch(() => {
+          if (received.get(slot) === request) received.delete(slot);
+        });
+      }
+      const request = received.get(slot);
+      const data = await request;
+      if (current() !== m) return port.postMessage(null);
+      const packet = new Uint8Array(data);
+      const plain = await crypto.subtle
+        .decrypt(
+          {
+            ...params(i),
+            iv: packet.slice(0, 12),
+            additionalData: params(i).iv,
+          },
+          await key(m),
+          packet.slice(12),
+        )
+        .catch((error) => {
+          if (received.get(slot) === request) received.delete(slot);
+          throw error;
+        });
+      port.postMessage(new Uint8Array(plain), [plain]);
+    } catch (err) {
+      port.postMessage(null);
+      if (current() === m) notify(err.message);
+    }
+  };
+  await navigator.serviceWorker.register("sw.js");
+  await navigator.serviceWorker.ready;
+  if (!navigator.serviceWorker.controller)
+    await new Promise((resolve) =>
+      navigator.serviceWorker.addEventListener("controllerchange", resolve, {
+        once: true,
+      }),
+    );
+}

@@ -1,0 +1,791 @@
+import { enter } from "./room.js";
+import { bufferingGuard } from "./buffering.js";
+import { calls } from "./call.js";
+import { social } from "./social.js";
+import { attachments } from "./files.js";
+import { add, random, stream, setVault } from "./storage.js";
+const $ = (id) => document.getElementById(id),
+  v = $("movie"),
+  dlg = $("dialog");
+const icons = () => lucide.createIcons();
+function icon(id, name) {
+  $(id).innerHTML = '<i data-lucide="' + name + '"></i>';
+  icons();
+}
+let toastTimer;
+function notify(text) {
+  const el = document.querySelector("output");
+  (dlg.open ? dlg : document.fullscreenElement || document.body).append(el);
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (el.hidden = true), 4000);
+}
+dlg.onclose = () => {
+  $("fields").replaceChildren();
+  $("fields").onsubmit = null;
+};
+function modal(title, html, submit) {
+  $("heading").textContent = title;
+  $("fields").innerHTML = html;
+  $("fields").onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = e.submitter;
+    if (btn) btn.disabled = true;
+    $("close").disabled = true;
+    dlg.oncancel = (e) => e.preventDefault();
+    try {
+      await submit();
+      dlg.close();
+    } catch (err) {
+      notify(err.message);
+    } finally {
+      if (btn) btn.disabled = false;
+      $("close").disabled = false;
+      dlg.oncancel = null;
+    }
+  };
+  dlg.showModal();
+  icons();
+}
+$("close").onclick = () => dlg.close();
+let room,
+  people = [],
+  name = localStorage.nick || "You",
+  allowed = true,
+  tab = "chat",
+  media,
+  waiting = false;
+const library = ["Twilight Ridge", "Northern Lights", "Ember Valley"].map(
+  (name, sample) => ({ sample, name }),
+);
+const call = calls(() => room, notify, icon);
+let hostCode = "";
+let pendingState,
+  loadingTimer,
+  scrubbing = false;
+const positions = new WeakMap();
+const guard = bufferingGuard(
+  v,
+  () => room,
+  () => people,
+  () => media.id || media.sample,
+  notify,
+  sync,
+);
+function buffering() {
+  clearTimeout(loadingTimer);
+  loadingTimer = setTimeout(() => {
+    if (!v.paused && (v.seeking || v.readyState < 3))
+      $("loading").hidden = false;
+  }, 400);
+}
+function loaded() {
+  clearTimeout(loadingTimer);
+  $("loading").hidden = true;
+}
+v.onwaiting = v.onseeking = buffering;
+v.onplaying = loaded;
+v.onerror = () => {
+  loaded();
+  if (media?.id)
+    notify(
+      media.url
+        ? "This device cannot play the file. Try H.264 MP4."
+        : "Playback interrupted. Ask the host to reopen the video.",
+    );
+};
+const ready = stream(
+  () => media,
+  (m, i) => room.read(m, i),
+  notify,
+).catch(() => false);
+function state() {
+  return {
+    playing: !v.paused,
+    held: guard.held(),
+    at: performance.now(),
+    time: v.currentTime,
+    id: media.id || media.sample,
+  };
+}
+function control() {
+  if (!allowed) {
+    notify("Only viewers with playback access can do that.");
+    return false;
+  }
+  return true;
+}
+function sync() {
+  if (room && allowed) room.send({ type: "sync", ...state() });
+}
+async function apply(s, force = false) {
+  if (!s || s.id !== state().id) return;
+  guard.watch(s);
+  if (!v.readyState) {
+    pendingState = s;
+    return;
+  }
+  const elapsed =
+    s.playing &&
+    room &&
+    !room.create &&
+    room.clockReady() &&
+    Number.isFinite(s.at)
+      ? Math.max(0, Math.min(3, (room.hostTime() - s.at) / 1000))
+      : 0;
+  const target = Math.min(s.time + elapsed, v.duration || Infinity);
+  if (force || Math.abs(target - v.currentTime) > (s.playing ? 0.24 : 0.08))
+    v.currentTime = target;
+  if (s.playing && v.paused && !waiting) {
+    try {
+      await v.play();
+      waiting = false;
+    } catch (error) {
+      if (error.name === "AbortError") return;
+      waiting = true;
+      notify("Press play to enable synced playback.");
+    }
+  } else if (!s.playing) {
+    waiting = false;
+    v.pause();
+  }
+}
+async function toggle() {
+  if (!waiting && !control()) return;
+  guard.manual();
+  if (v.paused) {
+    try {
+      await v.play();
+    } catch {
+      return notify("Cannot play this video. Try H.264 MP4.");
+    }
+  } else v.pause();
+  waiting = false;
+  sync();
+}
+for (const id of ["big", "play", "movie"]) $(id).onclick = toggle;
+v.onplay = v.onpause = () => {
+  if (v.paused) loaded();
+  else reveal();
+  $("big").hidden = !v.paused;
+  icon("play", v.paused ? "play" : "pause");
+  $("play").title = v.paused ? "Play" : "Pause";
+};
+function duration(t) {
+  const pad = (n) => String(Math.floor(n)).padStart(2, "0");
+  return (
+    (t >= 3600
+      ? Math.floor(t / 3600) + ":" + pad((t / 60) % 60)
+      : Math.floor(t / 60)) +
+    ":" +
+    pad(t % 60)
+  );
+}
+function skip(seconds) {
+  if (!control() || !Number.isFinite(v.duration)) return;
+  v.currentTime = Math.max(0, Math.min(v.currentTime + seconds, v.duration));
+  sync();
+  reveal();
+}
+$("back").onclick = () => skip(-10);
+$("forward").onclick = () => skip(10);
+function progress() {
+  if (scrubbing) return;
+  let t = v.currentTime,
+    d = v.duration || 0;
+  $("time").textContent = duration(t) + " / " + duration(d);
+  $("timeline").max = d;
+  $("timeline").value = t;
+  $("timeline").style.setProperty("--p", (100 * t) / (d || 1) + "%");
+  let end = t;
+  for (let i = 0; i < v.buffered.length; i++)
+    if (v.buffered.start(i) <= t + 0.1 && v.buffered.end(i) >= t)
+      end = v.buffered.end(i);
+  $("timeline").style.setProperty("--buffer", (100 * end) / (d || 1) + "%");
+  $("timeline").setAttribute("aria-valuetext", $("time").textContent);
+}
+v.onprogress = v.ontimeupdate = v.ondurationchange = progress;
+$("timeline").onpointerdown = () => {
+  scrubbing = allowed;
+};
+function finishScrub() {
+  if (!scrubbing) return;
+  scrubbing = false;
+  if (control()) {
+    v.currentTime = +$("timeline").value;
+    sync();
+  }
+  progress();
+}
+document.addEventListener("pointerup", finishScrub);
+$("timeline").onchange = finishScrub;
+document.addEventListener("pointercancel", () => {
+  scrubbing = false;
+  progress();
+});
+$("timeline").oninput = (e) => {
+  if (scrubbing) {
+    $("time").textContent =
+      duration(+e.target.value) + " / " + duration(v.duration);
+    e.target.style.setProperty(
+      "--p",
+      (100 * e.target.value) / v.duration + "%",
+    );
+    return;
+  }
+  if (control()) {
+    v.currentTime = +e.target.value;
+    sync();
+  } else progress();
+};
+$("volume").oninput = (e) => {
+  v.volume = +e.target.value;
+  v.muted = false;
+};
+$("sound").onclick = () => (v.muted = !v.muted);
+v.onvolumechange = () => {
+  localStorage.volume = v.volume;
+  $("sound").title = v.muted ? "Unmute (M)" : "Mute (M)";
+  const n = v.muted ? 0 : v.volume;
+  $("volume").value = n;
+  $("volume").style.setProperty("--p", 100 * n + "%");
+  icon("sound", n ? "volume-2" : "volume-x");
+};
+if (
+  localStorage.volume &&
+  +localStorage.volume >= 0 &&
+  +localStorage.volume <= 1
+)
+  v.volume = +localStorage.volume;
+$("full").onclick = () =>
+  document.fullscreenElement
+    ? document.exitFullscreen()
+    : $("stage").requestFullscreen?.() || v.webkitEnterFullscreen?.();
+let idle;
+function reveal() {
+  clearTimeout(idle);
+  $("stage").classList.remove("idle");
+  idle = setTimeout(() => {
+    if (
+      !v.paused &&
+      !scrubbing &&
+      !$("controls").querySelector(":focus-visible")
+    )
+      $("stage").classList.add("idle");
+  }, 3000);
+}
+$("stage").onpointermove = $("stage").onfocusin = reveal;
+$("stage").addEventListener(
+  "click",
+  (e) => {
+    if (e.pointerType === "touch" && $("stage").classList.contains("idle")) {
+      e.stopPropagation();
+      reveal();
+    }
+  },
+  true,
+);
+v.addEventListener("pause", () => $("stage").classList.remove("idle"));
+document.onkeydown = (e) => {
+  if (
+    dlg.open ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.altKey ||
+    e.target.closest("input,textarea,[contenteditable]")
+  )
+    return;
+  const actions = {
+    ArrowLeft: () => skip(-10),
+    ArrowRight: () => skip(10),
+    KeyM: () => $("sound").click(),
+    KeyF: () => $("full").click(),
+    KeyK: toggle,
+    Space: toggle,
+  };
+  if (e.code === "Space" && e.target.closest("button")) return;
+  if (actions[e.code]) {
+    e.preventDefault();
+    actions[e.code]();
+  }
+};
+function render() {
+  $("library").replaceChildren();
+  for (const m of library) {
+    const btn = document.createElement("button"),
+      active =
+        m === media ||
+        (m.id && m.id === media.id) ||
+        (m.sample != null && m.sample === media.sample);
+    btn.className = "card" + (active ? " current" : "");
+    btn.innerHTML =
+      '<div class="thumb">' +
+      (m.id ? '<i data-lucide="film"></i>' : "<span>0:30</span>") +
+      (active ? "<mark>Now playing</mark>" : "") +
+      "</div><label></label>";
+    btn.lastChild.textContent = displayName(m);
+    btn.title = m.name;
+    if (m.id) {
+      const preview = document.createElement("video");
+      preview.muted = true;
+      preview.playsInline = true;
+      preview.preload = "metadata";
+      preview.src = m.url + "#t=3";
+      preview.onloadedmetadata = () => {
+        const badge = document.createElement("span");
+        badge.textContent = duration(preview.duration);
+        btn.firstChild.append(badge);
+      };
+      btn.firstChild.prepend(preview);
+    }
+    if (!m.id)
+      btn.firstChild.style.backgroundImage = "url(scene" + m.sample + ".png)";
+    btn.onclick = () => {
+      if (room && !room.create) return notify("The host selects videos.");
+      select(m);
+      room?.send({ type: "media", ...snapshot() });
+    };
+    $("library").append(btn);
+  }
+  const plus = document.createElement("button");
+  plus.className = "card";
+  plus.innerHTML =
+    '<div class="thumb add"><i data-lucide="plus"></i>Add video</div><label>&nbsp;</label>';
+  plus.onclick = choose;
+  $("library").append(plus);
+  icons();
+}
+function displayName(m) {
+  return m.id
+    ? m.name
+        .replace(/\.(mp4|webm)$/i, "")
+        .replace(/_/g, " ")
+        .replace(/([a-z])([A-Z])/g, "$1 $2")
+    : m.name;
+}
+function select(m, s) {
+  guard.reset();
+  v.preload = "metadata";
+  scrubbing = false;
+  if (media?.url && v.readyState)
+    positions.set(media, v.ended ? 0 : v.currentTime);
+  loaded();
+  v.pause();
+  waiting = false;
+  media = m;
+  if (s) guard.watch(s);
+  $("title").textContent = displayName(m);
+  $("subtitle").textContent = m.id
+    ? (m.url ? "This device" : "Shared by host") +
+      " · " +
+      (m.size / 1048576).toFixed(1) +
+      " MB"
+    : "Afterglow original";
+  v.poster = m.id ? "" : "scene" + m.sample + ".png";
+  v.src = m.id ? m.url || "stream/" + m.id : "scene" + m.sample + ".mp4";
+  pendingState = s || {
+    id: m.id || m.sample,
+    time: positions.get(m) || 0,
+    playing: false,
+  };
+  v.onloadedmetadata = () => {
+    apply(pendingState, true);
+    if (room?.create) sync();
+  };
+  render();
+}
+function snapshot() {
+  const { url, ...data } = media;
+  return { media: data, state: state() };
+}
+function choose() {
+  if (room && !room.create) return notify("The host adds videos.");
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = "video/mp4,video/webm";
+  input.onchange = () => importMovie(input.files[0]);
+  input.click();
+}
+function importMovie(file) {
+  if (!file) return;
+  if (room && !room.create) return notify("The host adds videos.");
+  try {
+    const m = add(file);
+    m.url = URL.createObjectURL(file);
+    library.unshift(m);
+    select(m);
+    room?.send({ type: "media", ...snapshot() });
+  } catch (e) {
+    notify(e.message);
+  }
+}
+document.ondragover = (e) => {
+  if (e.dataTransfer.types.includes("Files")) {
+    e.preventDefault();
+    $("stage").classList.add("drop");
+  }
+};
+document.ondragleave = (e) => {
+  if (!e.relatedTarget) $("stage").classList.remove("drop");
+};
+document.ondrop = (e) => {
+  e.preventDefault();
+  $("stage").classList.remove("drop");
+  if (!dlg.open) importMovie(e.dataTransfer.files[0]);
+};
+$("upload").onclick = choose;
+const extras = social(
+  () => room,
+  notify,
+  sendChat,
+  () => setup(true),
+);
+const files = attachments(
+  () => room,
+  () => people,
+  notify,
+  modal,
+  chat,
+  () => setup(true),
+);
+function empty() {
+  files.clear();
+  extras.clear();
+  $("overlay").replaceChildren();
+  $("feed").innerHTML =
+    '<div class="empty"><i data-lucide="messages-square"></i><em>' +
+    (room ? "Start the conversation" : "Better together") +
+    "</em><small>" +
+    (room
+      ? "Send a message to everyone in the room."
+      : "Create or join a room to watch, chat, and video call with friends.") +
+    '</small><button id="invite">' +
+    (room ? "View people" : "Create room") +
+    ' <i data-lucide="arrow-right"></i></button></div>';
+  $("invite").onclick = () => (room ? show("people") : setup(true));
+  icons();
+}
+function show(next) {
+  tab = next;
+  extras.show(tab === "chat");
+  for (const t of ["chat", "people"])
+    $(t + "Tab").classList.toggle("active", t === tab);
+  $("feed").hidden = $("compose").hidden = tab !== "chat";
+  $("members").hidden = tab === "chat";
+  if (tab === "chat") {
+    if ($("chatTab").classList.contains("new"))
+      $("feed").scrollTop = $("feed").scrollHeight;
+    $("chatTab").classList.remove("new");
+  }
+}
+$("chatTab").onclick = () => show("chat");
+$("peopleTab").onclick = () => show("people");
+function roster(list) {
+  people = list;
+  files.people(list);
+  call.people(list);
+  $("count").textContent = list.length;
+  $("members").replaceChildren();
+  for (const p of list) {
+    const line = document.createElement("div");
+    line.className = "row";
+    line.innerHTML =
+      '<span class="avatar"></span><span></span><b></b><small></small>';
+    line.firstChild.textContent = p.name[0].toUpperCase();
+    line.children[1].textContent = p.name + (p.id === room?.me ? " (you)" : "");
+    if (p.id === "host") line.lastChild.textContent = "Host";
+    else if (room?.create) {
+      line.lastChild.innerHTML =
+        '<label><input type="checkbox"> Control</label>';
+      const check = line.querySelector("input");
+      check.checked = p.control;
+      check.onchange = () => {
+        room.grant(p.id, check.checked);
+        notify(
+          p.name +
+            (check.checked
+              ? " can now control playback."
+              : " can no longer control playback."),
+        );
+      };
+    } else line.lastChild.textContent = p.control ? "Control" : "Viewer";
+    $("members").append(line);
+  }
+  if (room?.create) {
+    const copy = document.createElement("button");
+    copy.textContent = "Copy room code";
+    copy.style.marginTop = "16px";
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(hostCode);
+        notify("Room code copied. Share privately.");
+      } catch {
+        modal(
+          "Your room code",
+          '<input readonly id="copyPass"><button>Done</button>',
+          () => {},
+        );
+        $("copyPass").value = hostCode;
+        $("copyPass").select();
+      }
+    };
+    $("members").append(copy);
+  }
+  if (room) files.settings($("members"));
+  guard.setting($("members"));
+  [...$("members").querySelectorAll(".row")].forEach(
+    (el, i) => (el.dataset.member = list[i].id),
+  );
+  guard.people(list);
+  const next =
+    !room || room.create || !!list.find((p) => p.id === room.me)?.control;
+  if (room && !room.create && next !== allowed)
+    notify(
+      next
+        ? "You can now control playback."
+        : "Your playback access was removed.",
+    );
+  allowed = next;
+}
+function overlaySetting() {
+  const hidden = localStorage.overlay === "off";
+  $("overlay").hidden = hidden;
+  $("overlay").replaceChildren();
+  icon("toggleChat", hidden ? "message-circle-off" : "message-circle");
+  $("toggleChat").title = hidden
+    ? "Show messages over video"
+    : "Hide messages over video";
+  $("toggleChat").setAttribute("aria-pressed", String(!hidden));
+}
+$("toggleChat").onclick = () => {
+  localStorage.overlay = $("overlay").hidden ? "on" : "off";
+  overlaySetting();
+  notify($("overlay").hidden ? "Chat overlay hidden" : "Chat overlay on");
+};
+overlaySetting();
+function chat({ from, text, id, gif, attachment }) {
+  if (typeof text !== "string" || text.length > 500) return;
+  $("feed").querySelector(".empty")?.remove();
+  const p = document.createElement("p"),
+    span = document.createElement("span");
+  span.textContent =
+    (from === "host" ? "Host · " : "") +
+    (people.find((p) => p.id === from)?.name || "Guest");
+  p.append(span, document.createTextNode(text));
+  $("feed").append(p);
+  $("feed").scrollTop = $("feed").scrollHeight;
+  if (!$("overlay").hidden) {
+    const line = p.cloneNode(true);
+    $("overlay").append(line);
+    if ($("overlay").children.length > 3) $("overlay").firstChild.remove();
+    setTimeout(() => line.remove(), 5000);
+  }
+  if (attachment) files.card(p, from, id, attachment);
+  extras.decorate(p, id, gif);
+  if (tab !== "chat") $("chatTab").classList.add("new");
+}
+function sendChat(text, gif) {
+  if (!room) return setup(true);
+  const msg = { type: "chat", text, id: crypto.randomUUID(), gif };
+  room.send(msg);
+  chat({ ...msg, from: room.me });
+}
+$("compose").onsubmit = (e) => {
+  e.preventDefault();
+  if (!room) return setup(true);
+  const text = $("message").value.trim();
+  if (!text) return;
+  sendChat(text);
+  extras.close();
+  $("message").value = "";
+};
+function receive(msg) {
+  if (msg.type === "buffer") guard.status(msg);
+  if (msg.type === "file") files.receive(msg);
+  if (msg.type === "chat") chat(msg);
+  if (msg.type === "reaction" || msg.type === "burst") extras.receive(msg);
+  if (msg.type === "media") {
+    const m = msg.media;
+    if (
+      m.id &&
+      /^[a-f0-9-]{36}$/.test(m.id) &&
+      ["video/mp4", "video/webm"].includes(m.type) &&
+      Number.isSafeInteger(m.size) &&
+      m.size > 0
+    )
+      select(
+        { id: m.id, name: String(m.name), type: m.type, size: m.size },
+        msg.state,
+      );
+    else if ([0, 1, 2].includes(m.sample))
+      select(
+        library.find((x) => x.sample === m.sample),
+        msg.state,
+      );
+  }
+  if (
+    msg.type === "sync" &&
+    msg.id === state().id &&
+    typeof msg.playing === "boolean" &&
+    Number.isFinite(msg.time) &&
+    msg.time >= 0
+  ) {
+    if (room.create) {
+      guard.manual();
+      room.send({ ...msg, held: false, from: "host", at: performance.now() });
+    }
+    apply(msg, room.create);
+  }
+  if (msg.type === "call" && msg.on && !$("call").hidden)
+    notify("Video call started. Tap Video call to join.");
+  if (msg.type === "signal" || msg.type === "call")
+    call.signal(msg).catch(() => notify("Unable to connect call."));
+}
+function reset(reason) {
+  guard.reset();
+  const guest = room && !room.create;
+  $("message").value = "";
+  hostCode = "";
+  call.leave();
+  room?.close();
+  room = null;
+  setVault(null);
+  window.Android?.active(false);
+  if (guest) select(library.find((m) => m.sample === 0));
+  else v.pause();
+  update();
+  if (reason) notify(reason);
+}
+function update() {
+  $("join").textContent = room
+    ? room.create
+      ? "End room"
+      : "Leave room"
+    : "Join room";
+  $("create").innerHTML = room
+    ? '<i data-lucide="users"></i>People'
+    : '<i data-lucide="plus"></i>Create room';
+  $("profile").textContent = name[0].toUpperCase();
+  $("status").innerHTML =
+    '<i data-lucide="lock-keyhole"></i>' +
+    (room ? "End-to-end encrypted" : "Private preview");
+  empty();
+  show("chat");
+  roster([{ id: room?.me || "host", name }]);
+  icons();
+}
+function setup(create) {
+  if (window.Android && !Android.canNotify()) {
+    Android.askNotify();
+    return notify("Enable room notifications, then try again.");
+  }
+  modal(
+    create ? "Create room" : "Join room",
+    '<label>Display name<input id="nick" maxlength="22" required></label><label>Secret room code<input id="pass" type="password" maxlength="180" autocomplete="off" required placeholder="Enter a shared passphrase"></label>' +
+      (create
+        ? '<button type="button" id="generate">Generate a code</button><small>Use 16+ characters with three of uppercase, lowercase, digits and symbols, or 24+ characters with four words. Share privately.</small><label><input style="width:auto" type="checkbox" id="defaultControl"> Allow new guests to control playback</label>'
+        : "") +
+      (create
+        ? '<label>Attachment limit (MiB)<input id="initialLimit" type="number" min="0" max="100" required><small>1–100 per file. Set 0 to disable attachments.</small></label>'
+        : "") +
+      (create && media.url
+        ? '<label style="overflow-wrap:anywhere"><input style="width:auto" type="checkbox" id="shareSelected"> Share <span id="sharedName"></span> with this room</label>'
+        : "") +
+      '<label><input style="width:auto" type="checkbox" id="reveal"> Show code</label><button class="primary">' +
+      (create ? "Create room" : "Join room") +
+      "</button>",
+    async () => {
+      const pass = $("pass").value.trim(),
+        nick = $("nick").value.trim();
+      if (!nick) throw Error("Enter a display name.");
+      if (!(
+        (pass.length >= 16 &&
+          [/[a-z]/, /[A-Z]/, /\d/, /[^a-zA-Z0-9\s]/].filter((r) => r.test(pass))
+            .length >= 3 &&
+          new Set(pass).size >= 8) ||
+        (pass.length >= 24 &&
+          new Set(pass.toLowerCase().split(/\s+/)).size >= 4)
+      ))
+        throw Error(
+          "Choose a stronger code. Use 16+ characters and three character types, or four distinct words totaling 24+ characters.",
+        );
+      const allow = create && $("defaultControl").checked;
+      const limit = create ? $("initialLimit").valueAsNumber : 0;
+      if (!create && (await ready) === false)
+        throw Error("Use HTTPS and enable service workers for streaming.");
+      const changed = create && allow !== (localStorage.control === "true");
+      const r = await enter(
+        pass,
+        create,
+        nick,
+        { people: roster, receive, snapshot, error: reset, notify },
+        allow,
+        limit,
+      );
+      if (create && media.url && !$("shareSelected")?.checked)
+        select(library.find((m) => m.sample === 0));
+      $("message").value = "";
+      hostCode = create ? pass : "";
+      room = r;
+      if (create) localStorage.attachmentLimit = String(limit);
+      setVault(r.derive);
+      name = localStorage.nick = nick;
+      if (create) localStorage.control = String(allow);
+      $("pass").value = "";
+      window.Android?.active(true);
+      update();
+      setTimeout(
+        () =>
+          notify(
+            changed
+              ? "Room created · Playback default saved"
+              : create
+                ? "Room created. Share your code privately."
+                : "Joined room",
+          ),
+        100,
+      );
+    },
+  );
+  if ($("sharedName")) $("sharedName").textContent = media.name;
+  $("nick").value = name === "You" ? (create ? "Host" : "Guest") : name;
+  $("reveal").onchange = () =>
+    ($("pass").type = $("reveal").checked ? "text" : "password");
+  if (create) {
+    $("defaultControl").checked = localStorage.control === "true";
+    $("initialLimit").value = localStorage.attachmentLimit ?? "25";
+    $("generate").onclick = () => {
+      $("pass").value =
+        Array.from(
+          random(20),
+          (v) => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[v % 32],
+        ).join("") + "-a2";
+      $("pass").type = "text";
+      $("reveal").checked = true;
+      $("pass").select();
+    };
+  }
+}
+$("join").onclick = () => (room ? reset() : setup(false));
+$("create").onclick = () => (room ? show("people") : setup(true));
+$("call").onclick = () => (room ? call.start() : setup(true));
+$("profile").onclick = () => {
+  if (room) return show("people");
+  modal(
+    "Your profile",
+    '<label>Display name<input id="nick" maxlength="22" required></label><button class="primary">Save</button>',
+    () => {
+      name = localStorage.nick = $("nick").value.trim() || "You";
+      update();
+    },
+  );
+  $("nick").value = name;
+};
+setInterval(() => {
+  if (room?.create) sync();
+}, 2500);
+window.closeRoom = () => reset();
+select(library[0]);
+update();
+window.stopCall = call.leave;
