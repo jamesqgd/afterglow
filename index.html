@@ -180,13 +180,13 @@
         <div id="library"></div>
         <footer id="androidDownload" hidden>
           <a
-            href="https://github.com/jamesqgd/afterglow/releases/download/v1.11.2/Afterglow.apk"
+            href="https://github.com/jamesqgd/afterglow/releases/download/v1.12/Afterglow.apk"
             target="_blank"
             rel="noopener noreferrer"
           >
             <i data-lucide="download"></i>Download Android APK
           </a>
-          <small>v1.11.2 preview · GitHub</small>
+          <small>v1.12 preview · GitHub</small>
         </footer>
       </article>
     </main>
@@ -249,6 +249,7 @@
         <small id="diskNote"></small>
       </div>
       <div id="diskItems"></div>
+      <div id="diskResult" role="status"></div>
       <div class="storageFoot">
         <h3>Temporary data</h3>
         <div id="liveStorage"></div>
@@ -259,6 +260,18 @@
         >
       </div>
       <small id="originUsage"></small>
+    </dialog>
+    <dialog
+      id="diskConfirm"
+      aria-labelledby="diskQuestion"
+      aria-describedby="diskWarning"
+    >
+      <h2 id="diskQuestion"></h2>
+      <p id="diskWarning"></p>
+      <div class="row">
+        <button id="diskCancel" autofocus>Cancel</button>
+        <button id="diskProceed"></button>
+      </div>
     </dialog>
     <output hidden></output>
     <script src="icons.js"></script>

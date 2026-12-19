@@ -52,10 +52,14 @@ export function watchHistory(
   }
   function write(items) {
     try {
-      localStorage.setItem(storageKey, JSON.stringify(items.slice(0, 50)));
+      if (items.length)
+        localStorage.setItem(storageKey, JSON.stringify(items.slice(0, 50)));
+      else localStorage.removeItem(storageKey);
+      return true;
     } catch {
       if (!warned) notify("Watch history could not be saved on this device.");
       warned = true;
+      return false;
     }
   }
   function save() {
@@ -89,8 +93,9 @@ export function watchHistory(
     write([item, ...read().filter((h) => h.match !== m.match)]);
   }
   function remove(match) {
-    if (current()?.match === match) ignored = current();
-    write(read().filter((h) => h.match !== match));
+    const ok = write(match ? read().filter((h) => h.match !== match) : []);
+    if (ok && (!match || current()?.match === match)) ignored = current();
+    return ok;
   }
   function select(m) {
     if (room() && !room().create) return notify("The host selects videos.");
@@ -195,8 +200,7 @@ export function watchHistory(
         $("clearPast").textContent = "Confirm removal of all history";
         return;
       }
-      ignored = current();
-      write([]);
+      remove();
       draw();
     };
   }
@@ -209,5 +213,5 @@ export function watchHistory(
   });
   window.saveWatchProgress = save;
   setInterval(save, 4000);
-  return { save, select, read };
+  return { save, select, read, remove };
 }

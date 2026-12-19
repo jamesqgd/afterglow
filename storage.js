@@ -58,6 +58,8 @@ export function add(file) {
 }
 export function discard(m) {
   files.delete(m.id);
+  for (const slot of cache.keys())
+    if (slot.startsWith(m.id + "/")) cache.delete(slot);
   patched.delete(m.id);
   URL.revokeObjectURL(m.url);
   if (m.patchedUrl) URL.revokeObjectURL(m.patchedUrl);

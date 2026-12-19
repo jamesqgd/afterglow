@@ -452,6 +452,10 @@ export function prebuffer(v, current, movie, people, sync, guard, notify) {
     active: () => !!batch,
     waiting: () => !!remote,
     enabled,
+    resetGoal() {
+      $("goal").value = "10";
+      if (batch) begin();
+    },
     start() {
       if (batch) {
         play();

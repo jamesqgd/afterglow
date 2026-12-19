@@ -81,6 +81,37 @@ export async function storedCopies() {
   }
   return copies.sort((a, b) => b.lastModified - a.lastModified);
 }
+// Other tabs can play the same copy. Hold a shared lock while selected.
+const lockName = name => "afterglow/converted/" + name;
+let releaseCopy;
+export function protectCopy(name) {
+  releaseCopy?.();
+  releaseCopy = null;
+  if (!name || !navigator.locks) return;
+  const selected = new Promise(resolve => { releaseCopy = resolve; });
+  navigator.locks.request(lockName(name), {mode:"shared"}, () => selected).catch(() => {});
+}
+async function exclusive(name, remove) {
+  if (!navigator.locks) return remove();
+  return navigator.locks.request(lockName(name), {ifAvailable:true}, lock => {
+    if (!lock) throw Error("Copy in use");
+    return remove();
+  });
+}
+// Only remove the specific OPFS entry shown at confirmation time.
+export async function deleteCopy(copy, inUse) {
+  if (!/^[a-f0-9]{64}$/.test(copy.key)) throw Error("Invalid copy");
+  const name = copy.key + (copy.part ? ".part" : ".mkv");
+  const root = await navigator.storage.getDirectory();
+  const dir = await root.getDirectoryHandle(DIR);
+  return exclusive(name, async () => {
+    const file = await (await dir.getFileHandle(name)).getFile();
+    if (inUse(name) || file.size !== copy.size || file.lastModified !== copy.lastModified)
+      throw Error("Copy in use or changed");
+    await dir.removeEntry(name);
+    return name;
+  });
+}
 async function folder() {
   const root = await navigator.storage.getDirectory();
   return root.getDirectoryHandle(DIR, { create: true });
@@ -89,14 +120,15 @@ async function folder() {
 async function prune(dir, inUse) {
   const done = [];
   for await (const [name, handle] of dir.entries()) {
+    if (handle.kind !== "file" || !/^[a-f0-9]{64}\.(mkv|part)$/.test(name)) continue;
     const key = name.replace(/\.(mkv|part)$/, "");
     if (inUse.has(key)) continue;
-    if (name.endsWith(".part")) await dir.removeEntry(name).catch(() => {});
+    if (name.endsWith(".part")) await exclusive(name, () => dir.removeEntry(name)).catch(() => {});
     else done.push({ name, time: (await handle.getFile()).lastModified });
   }
   done.sort((a, b) => b.time - a.time);
   for (const { name } of done.slice(KEEP - 1))
-    await dir.removeEntry(name).catch(() => {});
+    await exclusive(name, () => dir.removeEntry(name)).catch(() => {});
 }
 export async function cached(key) {
   try {

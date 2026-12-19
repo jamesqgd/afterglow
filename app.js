@@ -542,6 +542,7 @@ async function prepareMovie(file, match, ask) {
     }),
     c = add(converted);
   c.converted = match;
+  c.copyName = copy.name;
   c.reused = reused;
   c.name = m.name;
   c.match = match;
@@ -821,6 +822,7 @@ function select(m, s) {
   v.pause();
   waiting = false;
   media = m;
+  converter.protectCopy(m.copyName);
   if (s) {
     guard.watch(s);
     pre.watch(s);
@@ -866,6 +868,7 @@ function snapshot() {
     subtitles,
     source,
     subtitleSource,
+    copyName,
     seekTable,
     ...data
   } = media;
@@ -1355,6 +1358,29 @@ storageMenu(library, journal, () => ({
   messages: recent.length,
   attachments: files.count(),
   active: !!room || !!recovering,
+  inUse: (filename) => media.copyName === filename || !!recovering,
+  removed(filename) {
+    for (const m of [...library]) {
+      if (m.copyName !== filename) continue;
+      library.splice(library.indexOf(m), 1);
+      discard(m);
+    }
+    render();
+  },
+  resetSettings(keys) {
+    if (keys.includes("overlay")) overlaySetting();
+    if (keys.includes("bursts")) extras.refresh();
+    if (keys.includes("autoLandscape")) $("autoLandscape").checked = true;
+    if (keys.includes("bufferGoal")) pre.resetGoal();
+    if (keys.includes("autoBuffer") && $("autoBuffer")) {
+      $("autoBuffer").checked = false;
+      guard.manual();
+    }
+    if (keys.includes("nick") && !room) {
+      name = "You";
+      $("profile").textContent = "Y";
+    }
+  },
 }));
 
 function callbacks() {

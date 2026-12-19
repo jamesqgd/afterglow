@@ -345,6 +345,7 @@ export function social(current, notify, sendChat, setup) {
   refresh();
   $("quick").append(mute);
   return {
+    refresh,
     close,
     receive,
     decorate,
