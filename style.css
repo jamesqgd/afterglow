@@ -1195,3 +1195,52 @@ output {
     height: 27px;
   }
 }
+#history {
+  background: #1c1c23;
+  border: 1px solid #36363f;
+}
+#fields #remember {
+  width: auto;
+  accent-color: var(--orange);
+  margin-right: 5px;
+}
+#past {
+  max-height: 46vh;
+  overflow: auto;
+  color: var(--muted);
+}
+.historyTitle {
+  font-size: 16px;
+  font-weight: 600;
+  color: white;
+  overflow-wrap: anywhere;
+}
+.historyItem {
+  padding: 14px 4px 16px;
+  border-top: 1px solid var(--line);
+}
+#fields progress {
+  width: 100%;
+  accent-color: var(--orange);
+  height: 7px;
+}
+.historyItem .row {
+  margin-top: 9px;
+}
+.historyItem button {
+  font-size: 13px;
+  height: 34px;
+}
+.historyItem button:last-child,
+#clearPast {
+  background: none;
+  color: var(--orange);
+}
+@media (max-width: 480px) {
+  #history span {
+    display: none;
+  }
+  #history {
+    padding: 0 10px;
+  }
+}

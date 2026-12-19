@@ -38,6 +38,10 @@ export function add(file) {
   files.set(m.id, file);
   return m;
 }
+export function discard(m) {
+  files.delete(m.id);
+  URL.revokeObjectURL(m.url);
+}
 export function chunk(m, i) {
   if (!Number.isSafeInteger(i) || i < 0 || i * step >= m.size)
     throw Error("Invalid range");

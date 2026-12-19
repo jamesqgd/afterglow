@@ -1,9 +1,10 @@
 import { enter } from "./room.js";
+import { identify, watchHistory } from "./history.js";
 import { bufferingGuard } from "./buffering.js";
 import { calls } from "./call.js";
 import { social } from "./social.js";
 import { attachments } from "./files.js";
-import { add, random, stream, setVault } from "./storage.js";
+import { add, random, stream, setVault, discard } from "./storage.js";
 const $ = (id) => document.getElementById(id),
   v = $("movie"),
   dlg = $("dialog");
@@ -64,7 +65,27 @@ let hostCode = "";
 let pendingState,
   loadingTimer,
   scrubbing = false;
-const positions = new WeakMap();
+const journal = watchHistory(
+  v,
+  () => media,
+  () => room,
+  duration,
+  displayName,
+  modal,
+  notify,
+  choose,
+  library,
+  (m, time) => {
+    if (room && !room.create) return;
+    if (m.url && !library.includes(m)) {
+      const duplicate = library.findIndex((item) => item.match === m.match);
+      if (duplicate !== -1) discard(library.splice(duplicate, 1)[0]);
+      library.unshift(m);
+    }
+    select(m, { id: m.id || m.sample, time, playing: false });
+    room?.send({ type: "media", ...snapshot() });
+  },
+);
 const guard = bufferingGuard(
   v,
   () => room,
@@ -343,8 +364,7 @@ function render() {
       btn.firstChild.style.backgroundImage = "url(scene" + m.sample + ".png)";
     btn.onclick = () => {
       if (room && !room.create) return notify("The host selects videos.");
-      select(m);
-      room?.send({ type: "media", ...snapshot() });
+      journal.select(m);
     };
     $("library").append(btn);
   }
@@ -368,8 +388,6 @@ function select(m, s) {
   guard.reset();
   v.preload = "metadata";
   scrubbing = false;
-  if (media?.url && v.readyState)
-    positions.set(media, v.ended ? 0 : v.currentTime);
   loaded();
   v.pause();
   waiting = false;
@@ -386,7 +404,7 @@ function select(m, s) {
   v.src = m.id ? m.url || "stream/" + m.id : "scene" + m.sample + ".mp4";
   pendingState = s || {
     id: m.id || m.sample,
-    time: positions.get(m) || 0,
+    time: 0,
     playing: false,
   };
   v.onloadedmetadata = () => {
@@ -397,27 +415,48 @@ function select(m, s) {
 }
 function snapshot() {
   const { url, ...data } = media;
-  return { media: data, state: state() };
+  return {
+    media: data,
+    state:
+      !v.readyState && pendingState
+        ? { ...pendingState, at: performance.now() }
+        : state(),
+  };
 }
-function choose() {
+function choose(expected) {
   if (room && !room.create) return notify("The host adds videos.");
   const input = document.createElement("input");
   input.type = "file";
   // A video-only accept filter can launch the Android gallery instead of Files.
-  input.onchange = () => importMovie(input.files[0]);
+  input.onchange = () =>
+    importMovie(input.files[0], typeof expected === "string" ? expected : null);
   input.click();
 }
-function importMovie(file) {
+async function importMovie(file, expected) {
   if (!file) return;
   if (room && !room.create) return notify("The host adds videos.");
   try {
+    const before = room;
+    const match = await identify(file);
+    if (before !== room || dlg.open) return;
+    if (expected && expected !== match)
+      return notify(
+        "That file doesn’t match this history entry. Choose the original movie.",
+      );
     const m = add(file);
+    m.match = match;
     m.url = URL.createObjectURL(
       file.type === m.type ? file : file.slice(0, file.size, m.type),
     );
-    library.unshift(m);
-    select(m);
-    room?.send({ type: "media", ...snapshot() });
+    journal.select(m);
+    if (dlg.open)
+      dlg.addEventListener(
+        "close",
+        () => {
+          if (!library.includes(m)) discard(m);
+        },
+        { once: true },
+      );
   } catch (e) {
     notify(e.message);
   }
@@ -608,6 +647,7 @@ function receive(msg) {
   if (msg.type === "chat") chat(msg);
   if (msg.type === "reaction" || msg.type === "burst") extras.receive(msg);
   if (msg.type === "media") {
+    journal.save();
     const m = msg.media;
     if (
       m.id &&
@@ -617,7 +657,16 @@ function receive(msg) {
       m.size > 0
     )
       select(
-        { id: m.id, name: String(m.name), type: m.type, size: m.size },
+        {
+          id: m.id,
+          name: String(m.name),
+          type: m.type,
+          size: m.size,
+          match:
+            typeof m.match === "string" && /^[a-f0-9]{64}$/.test(m.match)
+              ? m.match
+              : null,
+        },
         msg.state,
       );
     else if ([0, 1, 2].includes(m.sample))
@@ -645,6 +694,7 @@ function receive(msg) {
     call.signal(msg).catch(() => notify("Unable to connect call."));
 }
 function reset(reason) {
+  journal.save();
   guard.reset();
   const guest = room && !room.create;
   $("message").value = "";
@@ -725,6 +775,7 @@ function setup(create) {
         allow,
         limit,
       );
+      journal.save();
       if (create && media.url && !$("shareSelected")?.checked)
         select(library.find((m) => m.sample === 0));
       $("message").value = "";
