@@ -75,6 +75,11 @@ export function chunk(m, i) {
         throw err;
       }),
     );
+    const request = cache.get(id);
+    request.then(
+      (packet) => packetSizes.set(request, packet.byteLength),
+      () => {},
+    );
   }
   return cache.get(id);
 }
@@ -100,6 +105,18 @@ async function load(m, i) {
 // Read-ahead window, in chunks of about 1 MiB of ciphertext each.
 const AHEAD = 8;
 const pinned = new Map();
+// Only count completed packets. The same request can be pinned and cached.
+const packetSizes = new WeakMap();
+export function bufferBytes() {
+  const packets = new Set([
+    ...cache.values(),
+    ...received.values(),
+    ...pinned.values(),
+  ]);
+  let bytes = 0;
+  for (const packet of packets) bytes += packetSizes.get(packet) || 0;
+  return bytes;
+}
 let job;
 export function cancelWarm(keep = false) {
   job = null;
@@ -199,6 +216,7 @@ function fetchSlot(m, i, read) {
     received.delete(received.keys().next().value);
   const epoch = generation;
   const request = read(m, i).then((packet) => {
+    packetSizes.set(request, packet.byteLength);
     if (generation === epoch)
       traffic.push({ at: performance.now(), bytes: packet.byteLength });
     return packet;

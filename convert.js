@@ -63,6 +63,24 @@ export async function dolbyOnly(m, file) {
   return [...new Set(codecs.filter((c) => DOLBY.includes(c)).map((c) => LABEL[c]))];
 }
 
+export async function storedCopies() {
+  const root = await navigator.storage.getDirectory();
+  let dir;
+  try {
+    dir = await root.getDirectoryHandle(DIR);
+  } catch (e) {
+    if (e.name === "NotFoundError") return [];
+    throw e;
+  }
+  const copies = [];
+  for await (const [name, handle] of dir.entries()) {
+    const match = /^([a-f0-9]{64})\.(mkv|part)$/.exec(name);
+    if (handle.kind !== "file" || !match) continue;
+    const { size, lastModified } = await handle.getFile();
+    copies.push({ key: match[1], part: match[2] === "part", size, lastModified });
+  }
+  return copies.sort((a, b) => b.lastModified - a.lastModified);
+}
 async function folder() {
   const root = await navigator.storage.getDirectory();
   return root.getDirectoryHandle(DIR, { create: true });

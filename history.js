@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const storageKey = "afterglow.history.v1";
+export const storageKey = "afterglow.history.v1";
 // Read a bounded sample even for multi-gigabyte files. The digest is a
 // matching hint, not a file-integrity guarantee or an encryption key.
 export async function identify(file) {
@@ -209,5 +209,5 @@ export function watchHistory(
   });
   window.saveWatchProgress = save;
   setInterval(save, 4000);
-  return { save, select };
+  return { save, select, read };
 }

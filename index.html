@@ -163,6 +163,8 @@
         <div class="row">
           <h2>Video library</h2>
           <b></b
+          ><button id="storageMenu" aria-label="Storage" title="Storage">
+            <i data-lucide="hard-drive"></i><span>Storage</span></button
           ><button
             id="history"
             aria-label="Watch history"
@@ -212,6 +214,39 @@
         <button id="cancelWarm" hidden>Keep paused</button
         ><button class="primary" id="warm">Buffer &amp; play</button>
       </div>
+    </dialog>
+    <dialog id="storagePanel" aria-labelledby="storageTitle">
+      <div class="row">
+        <h2 id="storageTitle">Storage</h2>
+        <b></b>
+        <button
+          id="rescan"
+          title="Refresh storage"
+          aria-label="Refresh storage"
+        >
+          <i data-lucide="refresh-cw"></i>
+        </button>
+        <button id="closeStorage" aria-label="Close storage">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+      <div class="diskTotal">
+        <small>Afterglow on this device</small>
+        <strong id="diskSize" aria-live="polite"></strong>
+        <div id="diskBar" aria-hidden="true"></div>
+        <small id="diskNote"></small>
+      </div>
+      <div id="diskItems"></div>
+      <div class="storageFoot">
+        <h3>Temporary data</h3>
+        <div id="liveStorage"></div>
+        <small
+          >Movie chunks stay in memory. Room recovery can hold the room secret,
+          recent chat and a file reference for up to 60 seconds after the last
+          update. Leaving explicitly clears recovery.</small
+        >
+      </div>
+      <small id="originUsage"></small>
     </dialog>
     <output hidden></output>
     <script src="icons.js"></script>

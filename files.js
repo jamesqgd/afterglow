@@ -335,5 +335,12 @@ export function attachments(current, people, notify, modal, chat, setup) {
       else if (run && run === c.run) cancel(c, "Transfer failed");
     }
   }
-  return { card, clear, receive, settings, people: sync };
+  return {
+    card,
+    clear,
+    receive,
+    settings,
+    people: sync,
+    count: () => cards.size,
+  };
 }

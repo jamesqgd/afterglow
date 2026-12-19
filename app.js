@@ -1,4 +1,5 @@
 import { enter } from "./room.js";
+import { storageMenu } from "./storage-menu.js";
 import { landscape } from "./landscape.js";
 import { identify, watchHistory } from "./history.js";
 import { bufferingGuard } from "./buffering.js";
@@ -364,6 +365,7 @@ document.onkeydown = (e) => {
   if (
     dlg.open ||
     $("healthPanel").open ||
+    $("storagePanel").open ||
     e.ctrlKey ||
     e.metaKey ||
     e.altKey ||
@@ -1268,6 +1270,11 @@ window.closeRoom = () => reset();
 select(library[0]);
 update();
 window.stopCall = call.leave;
+storageMenu(library, journal, () => ({
+  messages: recent.length,
+  attachments: files.count(),
+  active: !!room || !!recovering,
+}));
 
 function callbacks() {
   return {

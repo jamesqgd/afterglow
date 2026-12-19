@@ -1586,3 +1586,130 @@ output {
     padding: 6px 0;
   }
 }
+
+#storageMenu {
+  background: #1c1c23;
+  border: 1px solid #36363f;
+}
+#storagePanel {
+  width: min(490px, 94%);
+  padding: 22px;
+  max-height: 90dvh;
+  overflow-wrap: anywhere;
+}
+#storagePanel h2,
+#storagePanel h3 {
+  margin: 0;
+}
+#storagePanel h3 {
+  font-size: 15px;
+  margin-bottom: 8px;
+}
+#storagePanel .row button {
+  background: none;
+  width: 32px;
+  height: 32px;
+  padding: 4px;
+}
+#storagePanel small {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+  margin-top: 7px;
+}
+.diskTotal {
+  background: #24242c;
+  border-radius: 13px;
+  margin: 16px 0 5px;
+  padding: 14px 16px;
+}
+#storagePanel .diskTotal small:first-child {
+  margin: 0;
+}
+#diskSize {
+  font-size: 29px;
+  letter-spacing: -0.7px;
+  margin: 2px 0 11px;
+}
+#diskBar {
+  display: flex;
+  height: 7px;
+  border-radius: 6px;
+  overflow: hidden;
+  gap: 2px;
+  background: #393942;
+}
+#diskBar div {
+  min-width: 4px;
+}
+#diskItems details,
+.storageFoot {
+  padding: 14px 0;
+  border-bottom: 1px solid #34343d;
+}
+#diskItems summary {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 14px;
+}
+#diskItems summary::-webkit-details-marker {
+  display: none;
+}
+#diskItems summary:before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--key);
+  flex: none;
+}
+#diskItems summary:after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid var(--muted);
+  border-width: 0 2px 2px 0;
+  transform: rotate(-45deg);
+  margin-right: 3px;
+  flex: none;
+}
+#diskItems details[open] summary:after {
+  transform: rotate(45deg);
+}
+#diskItems summary span + span {
+  margin-left: auto;
+  color: #cecdd8;
+  font-weight: 500;
+}
+.diskLine {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 14px;
+  font-size: 13px;
+  color: #c3c3cf;
+  margin: 8px 0;
+  font-variant-numeric: tabular-nums;
+}
+.diskLine span:last-child {
+  text-align: right;
+  color: white;
+  max-width: 52%;
+  flex-shrink: 0;
+}
+#storagePanel #originUsage {
+  margin-top: 13px;
+  font-size: 12px;
+}
+@media (max-width: 680px) {
+  #storageMenu {
+    padding: 0 10px;
+  }
+  #storagePanel {
+    padding: 16px;
+  }
+}
