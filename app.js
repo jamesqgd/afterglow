@@ -162,6 +162,47 @@ const ready = stream(
   (m, i) => room.read(m, i),
   notify,
 ).catch(() => false);
+// Setting currentTime while an earlier seek is still pending makes Chromium
+// abandon it. If that seek was reading the MKV index, its demuxer then seeks
+// by reading forward from the buffer edge for the rest of the session, which
+// over a network leaves a guest stuck far behind the host. Hold the newest
+// user target until the pending seek completes. Host corrections are not
+// queued as fixed times: the latest host state is re-evaluated afterwards.
+let queuedSeek = null,
+  resync = null,
+  seekGuard;
+const position = () => queuedSeek ?? v.currentTime;
+function seekTo(t) {
+  clearTimeout(seekGuard);
+  if (!v.seeking) {
+    queuedSeek = null;
+    v.currentTime = t;
+    return;
+  }
+  queuedSeek = t;
+  // A seek that never completes must not block every later one.
+  seekGuard = setTimeout(applyQueuedSeek, 12000);
+}
+function applyQueuedSeek() {
+  clearTimeout(seekGuard);
+  if (queuedSeek === null) {
+    const r = resync;
+    resync = null;
+    if (r) apply(r.s, r.force);
+    return;
+  }
+  // A user's seek supersedes any pending host correction; it syncs itself.
+  resync = null;
+  const t = queuedSeek;
+  queuedSeek = null;
+  if (Math.abs(v.currentTime - t) > 0.08) v.currentTime = t;
+  progress();
+}
+v.addEventListener("seeked", applyQueuedSeek);
+v.addEventListener("emptied", () => {
+  clearTimeout(seekGuard);
+  queuedSeek = resync = null;
+});
 function state() {
   return {
     ...pre.state(),
@@ -171,7 +212,7 @@ function state() {
     playing: !v.paused,
     held: guard.held(),
     at: performance.now(),
-    time: v.currentTime,
+    time: position(),
     id: media.id || media.sample,
   };
 }
@@ -216,7 +257,7 @@ async function apply(s, force = false) {
   // Avoid repeatedly abandoning an in-flight seek on a slow stream.
   const catchingUp =
     s.playing && !force && !v.paused && (v.seeking || v.readyState < 3);
-  const drift = target - v.currentTime;
+  const drift = target - position();
   // Seeking even a fraction of a second can restart an MKV range request.
   // Correct small clock errors gradually, only within playable data.
   const smooth =
@@ -238,8 +279,14 @@ async function apply(s, force = false) {
   if (
     (force && Math.abs(drift) > 0.08) ||
     (!smooth && !catchingUp && Math.abs(drift) > (s.playing ? 0.24 : 0.08))
-  )
-    v.currentTime = target;
+  ) {
+    if (v.seeking) {
+      // Re-check this state once the pending seek lands, with fresh timing.
+      resync = { s, force };
+      clearTimeout(seekGuard);
+      seekGuard = setTimeout(applyQueuedSeek, 12000);
+    } else if (queuedSeek === null) v.currentTime = target;
+  }
   // Retry on every host heartbeat so a guest never stays paused while the
   // room plays. If autoplay is blocked, keep sync by playing muted.
   if (s.playing && v.paused && !starting) {
@@ -329,7 +376,7 @@ function duration(t) {
 }
 function skip(seconds) {
   if (!control() || !Number.isFinite(v.duration)) return;
-  v.currentTime = Math.max(0, Math.min(v.currentTime + seconds, v.duration));
+  seekTo(Math.max(0, Math.min(position() + seconds, v.duration)));
   sync();
   reveal();
 }
@@ -337,7 +384,7 @@ $("back").onclick = () => skip(-10);
 $("forward").onclick = () => skip(10);
 function progress() {
   if (scrubbing) return;
-  let t = v.currentTime,
+  let t = position(),
     d = v.duration || 0;
   $("time").textContent = duration(t) + " / " + duration(d);
   $("timeline").max = d;
@@ -355,7 +402,7 @@ function finishScrub() {
   if (!scrubbing) return;
   scrubbing = false;
   if (control()) {
-    v.currentTime = +$("timeline").value;
+    seekTo(+$("timeline").value);
     sync();
   }
   progress();
@@ -377,7 +424,7 @@ $("timeline").oninput = (e) => {
     return;
   }
   if (control()) {
-    v.currentTime = +e.target.value;
+    seekTo(+e.target.value);
     sync();
   } else progress();
 };
@@ -1225,7 +1272,7 @@ function receive(msg) {
         !v.error
       ) {
         if (v.readyState && Math.abs(v.currentTime - msg.time) > 0.08)
-          v.currentTime = msg.time;
+          seekTo(msg.time);
         pre.start();
         return;
       }
