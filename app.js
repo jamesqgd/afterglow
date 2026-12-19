@@ -1132,6 +1132,10 @@ function roster(list) {
       }
     };
     $("members").append(copy);
+    const link = document.createElement("button");
+    link.textContent = "Copy invite link";
+    link.onclick = () => shareInvite(hostCode);
+    $("members").append(link);
   }
   if (room) files.settings($("members"));
   if (room?.create) {
@@ -1726,3 +1730,62 @@ if (handoff) {
     if (!$("reconnect").hidden) reconnect(saved, true);
   });
 }
+// Invite links carry the room code in the URL fragment, which browsers never
+// send to a server. Read it once, then remove it from the address bar.
+const SITE = "https://jamesqgd.github.io/afterglow/";
+function inviteLink(code) {
+  // The Android app's own origin is not reachable from other devices.
+  const base =
+    location.hostname === "appassets.androidplatform.net"
+      ? SITE
+      : location.origin + location.pathname + location.search;
+  return base + "#join=" + encodeURIComponent(code);
+}
+async function shareInvite(code) {
+  const url = inviteLink(code);
+  // Touch devices get the share sheet when the browser offers one.
+  if (navigator.share && matchMedia("(pointer: coarse)").matches) {
+    try {
+      await navigator.share({ title: "Join my Afterglow room", url });
+      return;
+    } catch (e) {
+      if (e.name === "AbortError") return;
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    notify("Invite link copied. Anyone with it can join, so share it privately.");
+  } catch {
+    modal(
+      "Invite link",
+      '<input readonly id="inviteLink"><small>Anyone with this link can join. Share it privately.</small><button>Done</button>',
+      () => {},
+    );
+    $("inviteLink").value = url;
+    $("inviteLink").select();
+  }
+}
+function takeInvite() {
+  const match = /^#join=(.+)$/.exec(location.hash);
+  if (!match) return null;
+  history.replaceState(null, "", location.pathname + location.search);
+  try {
+    return decodeURIComponent(match[1]).slice(0, 180) || null;
+  } catch {
+    return null;
+  }
+}
+function openInvite(code) {
+  if (!code) return;
+  if (room || recovering)
+    return notify("Leave the current room before joining from an invite.");
+  if (dlg.open) dlg.close();
+  setup(false);
+  if (!$("pass")) return;
+  $("pass").value = code;
+  ($("nick").value ? $("fields").querySelector(".primary") : $("nick")).focus();
+  notify("Invite opened. Check your display name, then join.");
+}
+const invite = takeInvite();
+if (invite && !handoff) openInvite(invite);
+addEventListener("hashchange", () => openInvite(takeInvite()));
