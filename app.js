@@ -2,6 +2,7 @@ import { enter } from "./room.js";
 import { landscape } from "./landscape.js";
 import { identify, watchHistory } from "./history.js";
 import { bufferingGuard } from "./buffering.js";
+import { prebuffer, bufferedAhead } from "./prebuffer.js";
 import { calls } from "./call.js";
 import { social } from "./social.js";
 import { attachments } from "./files.js";
@@ -112,6 +113,16 @@ const guard = bufferingGuard(
   () => media.id || media.sample,
   notify,
   sync,
+  () => pre.start(),
+);
+const pre = prebuffer(
+  v,
+  () => room,
+  () => media,
+  () => people,
+  sync,
+  guard,
+  notify,
 );
 function buffering() {
   clearTimeout(loadingTimer);
@@ -145,6 +156,7 @@ const ready = stream(
 ).catch(() => false);
 function state() {
   return {
+    ...pre.state(),
     playing: !v.paused,
     held: guard.held(),
     at: performance.now(),
@@ -164,6 +176,7 @@ function sync() {
 }
 async function apply(s, force = false) {
   if (!s || s.id !== state().id) return;
+  pre.watch(s);
   guard.watch(s);
   if (!v.readyState) {
     pendingState = s;
@@ -178,7 +191,14 @@ async function apply(s, force = false) {
       ? Math.max(0, Math.min(3, (room.hostTime() - s.at) / 1000))
       : 0;
   const target = Math.min(s.time + elapsed, v.duration || Infinity);
-  if (force || Math.abs(target - v.currentTime) > (s.playing ? 0.24 : 0.08))
+  // Avoid repeatedly abandoning an in-flight seek on a slow stream.
+  const catchingUp =
+    s.playing && !force && !v.paused && (v.seeking || v.readyState < 3);
+  if (
+    force ||
+    (!catchingUp &&
+      Math.abs(target - v.currentTime) > (s.playing ? 0.24 : 0.08))
+  )
     v.currentTime = target;
   // Retry on every host heartbeat so a guest never stays paused while the
   // room plays. If autoplay is blocked, keep sync by playing muted.
@@ -210,8 +230,10 @@ async function apply(s, force = false) {
 }
 async function toggle() {
   if (!waiting && !control()) return;
+  if (pre.waiting()) return notify("The host is pre-buffering the room.");
   guard.manual();
   if (v.paused) {
+    if (pre.start()) return;
     try {
       await v.play();
     } catch {
@@ -255,10 +277,7 @@ function progress() {
   $("timeline").max = d;
   $("timeline").value = t;
   $("timeline").style.setProperty("--p", (100 * t) / (d || 1) + "%");
-  let end = t;
-  for (let i = 0; i < v.buffered.length; i++)
-    if (v.buffered.start(i) <= t + 0.1 && v.buffered.end(i) >= t)
-      end = v.buffered.end(i);
+  let end = t + bufferedAhead(v);
   $("timeline").style.setProperty("--buffer", (100 * end) / (d || 1) + "%");
   $("timeline").setAttribute("aria-valuetext", $("time").textContent);
 }
@@ -344,6 +363,7 @@ v.addEventListener("pause", () => $("stage").classList.remove("idle"));
 document.onkeydown = (e) => {
   if (
     dlg.open ||
+    $("healthPanel").open ||
     e.ctrlKey ||
     e.metaKey ||
     e.altKey ||
@@ -419,7 +439,10 @@ function displayName(m) {
 }
 // MKV: probe tracks locally, pick a decodable audio track, extract text subtitles.
 const readFile = (file) => (start, end) =>
-  file.slice(start, end).arrayBuffer().then((b) => new Uint8Array(b));
+  file
+    .slice(start, end)
+    .arrayBuffer()
+    .then((b) => new Uint8Array(b));
 async function localSource(m, file) {
   m.url = URL.createObjectURL(
     file.type === m.type ? file : file.slice(0, file.size, m.type),
@@ -428,6 +451,9 @@ async function localSource(m, file) {
   try {
     m.local = await mkv.probe(readFile(file), file.size);
     m.mkv = mkv.summary(m.local);
+    m.seekTable = await mkv
+      .seekTable(readFile(file), file.size, m.local)
+      .catch(() => []);
   } catch {
     // Unreadable header: still try native playback.
     m.mkv = null;
@@ -462,7 +488,10 @@ async function prepareMovie(file, match, ask) {
   const subs = m.mkv?.tracks.filter((t) => t.type === "subtitle") || [];
   if (c.mkv && subs.length) {
     c.mkv = { ...c.mkv, tracks: [...c.mkv.tracks, ...subs] };
-    c.local = { ...m.local, tracks: m.local.tracks.filter((t) => t.type === "subtitle") };
+    c.local = {
+      ...m.local,
+      tracks: m.local.tracks.filter((t) => t.type === "subtitle"),
+    };
     c.subtitleSource = file;
   }
   return c;
@@ -499,7 +528,9 @@ function askConversion(m, file, labels) {
               $("convertStatus").textContent =
                 Math.round(p * 100) +
                 "%" +
-                (left !== null ? " · about " + duration(Math.max(1, left)) + " left" : "");
+                (left !== null
+                  ? " · about " + duration(Math.max(1, left)) + " left"
+                  : "");
             },
           );
         } finally {
@@ -539,13 +570,11 @@ const subtitleTrack = v.addTextTrack("subtitles", "Subtitles");
 subtitleTrack.mode = "disabled";
 // Cues render in our own overlay so they clear the controls at any size.
 subtitleTrack.oncuechange = () => {
-  const lines = [...(subtitleTrack.activeCues || [])].map(
-    (cue) => {
-      const p = document.createElement("span");
-      p.append(cue.getCueAsHTML());
-      return p;
-    },
-  );
+  const lines = [...(subtitleTrack.activeCues || [])].map((cue) => {
+    const p = document.createElement("span");
+    p.append(cue.getCueAsHTML());
+    return p;
+  });
   $("captions").replaceChildren(...lines);
 };
 new ResizeObserver(() => {
@@ -602,7 +631,8 @@ function renderTracks() {
       ),
     ),
   );
-  $("subtitleSelect").value = subtitleChoice === null ? "" : String(subtitleChoice);
+  $("subtitleSelect").value =
+    subtitleChoice === null ? "" : String(subtitleChoice);
   $("subtitleSelect").parentElement.hidden = !subs.length;
 }
 $("tracks").onclick = (e) => {
@@ -651,7 +681,13 @@ function hostSubtitles(m) {
         (t) => t.type === "subtitle" && mkv.textCodec(t.codec) && !t.encrypted,
       );
     m.subtitles = mkv
-      .extractSubtitles(readFile(file), file.size, m.local, tracks, () => !selectedFile(m.id))
+      .extractSubtitles(
+        readFile(file),
+        file.size,
+        m.local,
+        tracks,
+        () => !selectedFile(m.id),
+      )
       .catch((e) => {
         m.subtitles = null;
         throw e;
@@ -700,6 +736,7 @@ function receiveCues(msg) {
   );
 }
 function select(m, s) {
+  pre.reset();
   viewing.reset();
   missingMovie = null;
   $("reselect").hidden = true;
@@ -710,7 +747,10 @@ function select(m, s) {
   v.pause();
   waiting = false;
   media = m;
-  if (s) guard.watch(s);
+  if (s) {
+    guard.watch(s);
+    pre.watch(s);
+  }
   $("title").textContent = displayName(m);
   $("subtitle").textContent = m.id
     ? (m.url ? "This device" : "Shared by host") +
@@ -740,8 +780,16 @@ function select(m, s) {
 function snapshot() {
   if (missingMovie)
     return { media: { sample: 0 }, state: { id: 0, time: 0, playing: false } };
-  const { url, patchedUrl, local, subtitles, source, subtitleSource, ...data } =
-    media;
+  const {
+    url,
+    patchedUrl,
+    local,
+    subtitles,
+    source,
+    subtitleSource,
+    seekTable,
+    ...data
+  } = media;
   return {
     media: data,
     state:
@@ -857,6 +905,7 @@ $("chatTab").onclick = () => show("chat");
 $("peopleTab").onclick = () => show("people");
 function roster(list) {
   people = list;
+  pre.people();
   files.people(list);
   call.people(list);
   $("count").textContent = list.length;
@@ -907,6 +956,12 @@ function roster(list) {
     $("members").append(copy);
   }
   if (room) files.settings($("members"));
+  if (room?.create) {
+    const inspect = document.createElement("button");
+    inspect.textContent = "Room buffer";
+    inspect.onclick = pre.show;
+    $("members").append(inspect);
+  }
   guard.setting($("members"));
   [...$("members").querySelectorAll(".row")].forEach(
     (el, i) => (el.dataset.member = list[i].id),
@@ -980,6 +1035,7 @@ $("compose").onsubmit = (e) => {
   $("message").value = "";
 };
 function receive(msg) {
+  if (msg.type === "health") pre.receive(msg);
   if (msg.type === "subtitles" && room?.create) shareSubtitles(msg);
   if (msg.type === "cues" && room && !room.create) receiveCues(msg);
   if (msg.type === "buffer") guard.status(msg);
@@ -1024,8 +1080,33 @@ function receive(msg) {
     msg.time >= 0
   ) {
     if (room.create) {
+      if (pre.active()) {
+        sync();
+        return;
+      }
+      if (
+        msg.playing &&
+        v.paused &&
+        pre.enabled() &&
+        people.length > 1 &&
+        !v.error
+      ) {
+        if (v.readyState && Math.abs(v.currentTime - msg.time) > 0.08)
+          v.currentTime = msg.time;
+        pre.start();
+        return;
+      }
       guard.manual();
-      room.send({ ...msg, held: false, from: "host", at: performance.now() });
+      room.send({
+        type: "sync",
+        id: msg.id,
+        time: msg.time,
+        playing: msg.playing,
+        ...pre.state(),
+        held: false,
+        from: "host",
+        at: performance.now(),
+      });
     }
     apply(msg, room.create);
   }
@@ -1035,6 +1116,7 @@ function receive(msg) {
     call.signal(msg).catch(() => notify("Unable to connect call."));
 }
 function reset(reason) {
+  pre.reset();
   viewing.reset();
   if (dlg.open) dlg.close();
   recovering = null;
@@ -1207,10 +1289,12 @@ function capture() {
     expires: Date.now() + 60000,
     messages: recent.map((m) => ({ ...m, votes: extras.votes(m.id) })),
     movie: room.create ? missingMovie || snapshot() : null,
-    file: room.create && media.url ? media.source || selectedFile(media.id) : null,
+    file:
+      room.create && media.url ? media.source || selectedFile(media.id) : null,
   };
 }
 function lost(reason) {
+  pre.reset();
   const saved = capture();
   if (!saved?.identity.instance || recovering) return reset(reason);
   journal.save();

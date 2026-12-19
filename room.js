@@ -351,7 +351,7 @@ export async function enter(
           }
           if (create) {
             msg.from = c.user;
-            if (msg.type === "buffer") {
+            if (msg.type === "buffer" || msg.type === "health") {
               ui.receive(msg);
               return;
             }

@@ -28,6 +28,12 @@ const ID = {
   ContentCompSettings: 0x4255,
   ContentEncryption: 0x5035,
   Cluster: 0x1f43b675,
+  Cues: 0x1c53bb6b,
+  CuePoint: 0xbb,
+  CueTime: 0xb3,
+  CueTrackPositions: 0xb7,
+  CueTrack: 0xf7,
+  CueClusterPosition: 0xf1,
   Timestamp: 0xe7,
   SimpleBlock: 0xa3,
   BlockGroup: 0xa0,
@@ -45,7 +51,7 @@ function vint(b, p, keepMarker) {
   while (len <= 8 && !(first & (0x80 >> (len - 1)))) len++;
   if (len > 8 || p + len > b.length) return null;
   let value = keepMarker ? first : first & (0xff >> len),
-    unknown = value === (0xff >> len);
+    unknown = value === 0xff >> len;
   for (let i = 1; i < len; i++) {
     value = value * 256 + b[p + i];
     if (b[p + i] !== 0xff) unknown = false;
@@ -104,7 +110,11 @@ const CODECS = [
   [/^A_FLAC/, "FLAC", () => ["audio/flac", 'audio/mp4; codecs="flac"']],
   [/^A_MPEG\/L3/, "MP3", () => ["audio/mpeg"]],
   [/^A_MPEG\/L2/, "MP2", () => ['audio/mpeg; codecs="mp2"']],
-  [/^A_EAC3/, "Dolby Digital Plus (E-AC-3)", () => ['audio/mp4; codecs="ec-3"']],
+  [
+    /^A_EAC3/,
+    "Dolby Digital Plus (E-AC-3)",
+    () => ['audio/mp4; codecs="ec-3"'],
+  ],
   [/^A_AC3/, "Dolby Digital (AC-3)", () => ['audio/mp4; codecs="ac-3"']],
   [/^A_DTS/, "DTS", () => ['audio/mp4; codecs="dtsc"']],
   [/^A_TRUEHD/, "Dolby TrueHD", () => ['audio/mp4; codecs="mlpa"']],
@@ -147,7 +157,14 @@ function parseTracks(b, start, end, base) {
       if (f.id === ID.TrackNumber) t.number = uint(b, f);
       else if (f.id === ID.TrackType) {
         const n = uint(b, f);
-        t.type = n === 1 ? "video" : n === 2 ? "audio" : n === 17 ? "subtitle" : "other";
+        t.type =
+          n === 1
+            ? "video"
+            : n === 2
+              ? "audio"
+              : n === 17
+                ? "subtitle"
+                : "other";
         if (f.size === 1) t.patch = base + f.data;
       } else if (f.id === ID.CodecID) t.codec = text(b, f);
       else if (f.id === ID.CodecPrivate && f.size <= 4096)
@@ -187,13 +204,14 @@ export async function probe(read, size) {
   if (!seg || seg.id !== ID.Segment) throw Error("Damaged Matroska header.");
   const out = { scale: 1e6, segment: seg.data, tracks: null, cluster: null };
   let tracksAt = null;
-  for (let p = seg.data; p < head.length; ) {
+  for (let p = seg.data; p < head.length;) {
     const h = header(head, p);
     if (!h) break;
     if (h.id === ID.Cluster) {
       out.cluster = p;
       break;
     }
+    if (h.id === ID.Cues) out.cuesAt = p;
     const end = h.data + h.size;
     if (h.size < 0) break;
     if (end <= head.length) {
@@ -208,6 +226,7 @@ export async function probe(read, size) {
             if (f.id === ID.SeekID) sid = uint(head, f);
             else if (f.id === ID.SeekPosition) pos = uint(head, f);
           if (sid === ID.Tracks) tracksAt = seg.data + pos;
+          if (sid === ID.Cues) out.cuesAt = seg.data + pos;
           if (sid === ID.Cluster && out.cluster === null)
             out.cluster = seg.data + pos;
         }
@@ -227,6 +246,65 @@ export async function probe(read, size) {
   }
   if (!out.tracks?.length) throw Error("No tracks found in this MKV.");
   return out;
+}
+
+// Only the host reads the seek table. Never send the whole index in a room message.
+export async function seekTable(read, size, info) {
+  const pos = info.cuesAt,
+    video = info.tracks.find((t) => t.type === "video");
+  if (!video || !Number.isSafeInteger(pos) || pos < info.segment || pos >= size)
+    return [];
+  const cues = header(await read(pos, Math.min(pos + 16, size)), 0);
+  if (
+    cues?.id !== ID.Cues ||
+    cues.size <= 0 ||
+    cues.size > 8388608 ||
+    pos + cues.data + cues.size > size
+  )
+    return [];
+  const data = await read(pos + cues.data, pos + cues.data + cues.size),
+    points = [];
+  for (const point of children(data, 0, data.length)) {
+    if (point.id !== ID.CuePoint) continue;
+    let time, offset;
+    for (const f of children(data, point.data, point.data + point.size)) {
+      if (f.id === ID.CueTime && f.size <= 8)
+        time = (uint(data, f) * info.scale) / 1e9;
+      if (f.id !== ID.CueTrackPositions) continue;
+      let track, cluster;
+      for (const field of children(data, f.data, f.data + f.size)) {
+        if (field.size > 8) continue;
+        if (field.id === ID.CueTrack) track = uint(data, field);
+        if (field.id === ID.CueClusterPosition)
+          cluster = info.segment + uint(data, field);
+      }
+      if (track === video.number) offset = cluster;
+    }
+    if (
+      !Number.isFinite(time) ||
+      !Number.isSafeInteger(offset) ||
+      offset >= size
+    )
+      continue;
+    const last = points.at(-1);
+    if (last && (time < last.time || offset < last.offset)) return [];
+    if (last?.offset !== offset) points.push({ time, offset });
+    if (points.length > 150000) return [];
+  }
+  return points;
+}
+export function windowBytes(points, size, time, seconds) {
+  if (!points?.length) return null;
+  let start = points[0].offset,
+    end = size;
+  for (const point of points) {
+    if (point.time <= time) start = point.offset;
+    if (point.time > time + seconds) {
+      end = point.offset;
+      break;
+    }
+  }
+  return { start, end };
 }
 
 // Plain metadata for the room message. Guests validate it again.
@@ -283,9 +361,12 @@ export function validSummary(s, size) {
 export function label(t, i) {
   const lang = t.lang && t.lang !== "und" ? t.lang.toUpperCase() : "";
   return (
-    [t.name, lang].filter(Boolean).join(" · ") ||
-    (t.type === "audio" ? "Audio " : "Subtitles ") + (i + 1)
-  ) + " (" + describe(t.codec) + ")";
+    ([t.name, lang].filter(Boolean).join(" · ") ||
+      (t.type === "audio" ? "Audio " : "Subtitles ") + (i + 1)) +
+    " (" +
+    describe(t.codec) +
+    ")"
+  );
 }
 // Default audio: the flagged default if this device decodes it, otherwise
 // the first decodable track, so AC-3 + AAC files still have sound.
@@ -297,7 +378,9 @@ export function defaultAudio(tracks) {
 // Byte patches that leave only the chosen audio track visible to the demuxer.
 export function patches(info, audio) {
   return info.tracks
-    .filter((t) => t.type === "audio" && t.number !== audio && t.patch !== undefined)
+    .filter(
+      (t) => t.type === "audio" && t.number !== audio && t.patch !== undefined,
+    )
     .map((t) => t.patch);
 }
 export function applyPatches(bytes, offset, list) {
@@ -384,7 +467,11 @@ export async function extractSubtitles(read, size, info, tracks, cancelled) {
       o = at - bufStart,
       track = vint(b, o, false);
     if (!track || !wanted.has(track.value)) return;
-    const rel = new DataView(b.buffer, b.byteOffset + o + track.len, 2).getInt16(0);
+    const rel = new DataView(
+      b.buffer,
+      b.byteOffset + o + track.len,
+      2,
+    ).getInt16(0);
     const t = wanted.get(track.value);
     const data = await inflate(
       b.slice(o + track.len + 3, end - bufStart),

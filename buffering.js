@@ -1,5 +1,13 @@
 const $ = (id) => document.getElementById(id);
-export function bufferingGuard(v, current, roster, mediaId, notify, sendState) {
+export function bufferingGuard(
+  v,
+  current,
+  roster,
+  mediaId,
+  notify,
+  sendState,
+  refill,
+) {
   const stalled = new Set();
   let held = false,
     started = null,
@@ -50,7 +58,7 @@ export function bufferingGuard(v, current, roster, mediaId, notify, sendState) {
       sendState();
     } else if (held && !stalled.size) {
       held = false;
-      if (v.paused && !v.ended) {
+      if (v.paused && !v.ended && !refill()) {
         v.play()
           .then(() => {
             if (current() === r) sendState();

@@ -46,6 +46,7 @@
           </button>
           <div id="fullReactions" hidden></div>
           <div id="loading" role="status" hidden>Buffering…</div>
+          <button id="warmStatus" hidden></button>
           <div id="captions" aria-live="off"></div>
           <div id="trackMenu" hidden>
             <label>Audio<select id="audioSelect"></select></label>
@@ -106,6 +107,8 @@
             <small id="subtitle">Afterglow original</small>
           </div>
           <b></b
+          ><button id="health" hidden title="Room buffer health">
+            <i data-lucide="activity"></i><span>Buffer</span></button
           ><span id="status"
             ><i data-lucide="lock-keyhole"></i> End-to-end encrypted</span
           >
@@ -177,6 +180,38 @@
       <button id="close" aria-label="Close"><i data-lucide="x"></i></button>
       <h2 id="heading"></h2>
       <form id="fields"></form>
+    </dialog>
+    <dialog id="healthPanel" aria-labelledby="healthTitle">
+      <div class="row">
+        <h2 id="healthTitle">Room buffer</h2>
+        <b></b
+        ><button id="hideHealth" aria-label="Close buffer menu">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+      <div class="healthSummary">
+        <strong id="healthCount"></strong><small id="healthNote"></small>
+      </div>
+      <div id="healthRows"></div>
+      <label class="row healthTarget"
+        >Buffer ahead<b></b
+        ><select id="goal">
+          <option value="5">5 seconds</option>
+          <option value="10">10 seconds</option>
+          <option value="20">20 seconds</option>
+          <option value="30">30 seconds</option>
+        </select></label
+      >
+      <label class="row healthAuto"
+        ><input type="checkbox" id="prePlay" />Pre-buffer before playing</label
+      >
+      <small id="autoHelp"
+        >Wait for everyone on Play. You can start early at any time.</small
+      >
+      <div class="row healthActions">
+        <button id="cancelWarm" hidden>Keep paused</button
+        ><button class="primary" id="warm">Buffer &amp; play</button>
+      </div>
     </dialog>
     <output hidden></output>
     <script src="icons.js"></script>

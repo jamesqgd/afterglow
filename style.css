@@ -1421,3 +1421,168 @@ output {
   padding: 1px 8px;
   border-radius: 4px;
 }
+#health {
+  height: 36px;
+  padding: 0 12px;
+  gap: 7px;
+  font-size: 13px;
+  border: 1px solid #393944;
+}
+#health svg,
+.healthRow em {
+  color: #ffbe83;
+}
+#health[data-level="good"] svg,
+.healthRow[data-level="good"] em {
+  color: #7fd6ac;
+}
+#health[data-level="bad"] svg,
+.healthRow[data-level="bad"] em {
+  color: #ff8b79;
+}
+#healthPanel {
+  width: min(455px, 94%);
+  padding: 22px;
+  max-height: 92dvh;
+}
+#hideHealth {
+  background: none;
+  padding: 6px;
+  width: 32px;
+  height: 32px;
+}
+#healthPanel small {
+  font-size: 13px;
+  line-height: 1.45;
+}
+.healthSummary {
+  padding: 15px 0 17px;
+}
+#healthCount {
+  font-size: 19px;
+  letter-spacing: -0.4px;
+  color: #ffad93;
+}
+#healthRows {
+  max-height: 34dvh;
+  overflow: auto;
+  border: 1px solid #343441;
+  border-radius: 12px;
+  background: #131319;
+}
+.healthRow {
+  padding: 13px 14px;
+}
+.healthRow + .healthRow {
+  border-top: 1px solid var(--line);
+}
+.healthRow span {
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.healthRow em {
+  font-style: normal;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.healthRow progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin: 10px 0 7px;
+  border: none;
+  border-radius: 8px;
+  background: #383841;
+  overflow: hidden;
+  accent-color: var(--orange);
+}
+.healthRow progress::-webkit-progress-bar {
+  background: #383841;
+}
+.healthRow progress::-webkit-progress-value {
+  background: var(--orange);
+  border-radius: 8px;
+}
+.healthRow[data-level="good"] progress::-webkit-progress-value {
+  background: #7fd6ac;
+}
+.healthTarget {
+  margin: 16px 0;
+  font-size: 14px;
+}
+.healthTarget select {
+  font: inherit;
+  padding: 8px;
+  color: white;
+  background: #2d2d37;
+  border-radius: 9px;
+  border: 1px solid #41414d;
+}
+.healthAuto {
+  font-size: 14px;
+  font-weight: 600;
+}
+.healthAuto input {
+  accent-color: var(--orange);
+  width: 17px;
+  height: 17px;
+  margin: 0;
+}
+.healthActions {
+  margin-top: 18px;
+}
+.healthActions button {
+  flex: 1;
+}
+#warmStatus {
+  position: absolute;
+  z-index: 3;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 13px;
+  max-width: 94%;
+  white-space: nowrap;
+  height: 36px;
+  background: #18151ef2;
+  border: 1px solid #ff805f88;
+  color: #ffc7b8;
+  opacity: 1;
+}
+#stage:has(#warmStatus:not([hidden])) #fullReactions {
+  display: none;
+}
+.cinema #warmStatus {
+  left: auto;
+  right: 12px;
+  transform: none;
+}
+@media (max-width: 960px) {
+  #health {
+    width: 36px;
+    padding: 0;
+    flex-shrink: 0;
+  }
+  #health span {
+    display: none;
+  }
+  .info:has(#health:not([hidden])) #status {
+    max-width: 116px;
+    font-size: 11px;
+  }
+}
+@media (max-height: 500px) {
+  #healthPanel {
+    padding: 14px;
+  }
+  #healthRows {
+    max-height: 40vh;
+  }
+  .healthSummary {
+    padding: 6px 0;
+  }
+}

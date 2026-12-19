@@ -21,6 +21,7 @@ export function setVault(fn) {
   derive = fn;
   cache.clear();
   received.clear();
+  resetStream();
 }
 const key = (m) => derive(m.id);
 const params = (i) => {
@@ -30,7 +31,8 @@ const params = (i) => {
 };
 const MKV = ["video/x-matroska", "video/matroska", "video/mkv"];
 export function add(file) {
-  const generic = !file?.type || /^application\/(octet-stream|x-matroska)$/.test(file.type);
+  const generic =
+    !file?.type || /^application\/(octet-stream|x-matroska)$/.test(file.type);
   let type = generic
     ? /\.mp4$/i.test(file?.name)
       ? "video/mp4"
@@ -97,10 +99,95 @@ async function load(m, i) {
 }
 // Read-ahead window, in chunks of about 1 MiB of ciphertext each.
 const AHEAD = 8;
+const pinned = new Map();
+let job;
+export function cancelWarm(keep = false) {
+  job = null;
+  if (!keep) pinned.clear();
+}
+export async function prime(m, span, read, progress) {
+  cancelWarm();
+  if (
+    !m.id ||
+    !span ||
+    !Number.isSafeInteger(span.start) ||
+    !Number.isSafeInteger(span.end) ||
+    span.start < 0 ||
+    span.end <= span.start ||
+    span.end > m.size
+  )
+    return;
+  const first = Math.floor(span.start / step),
+    last = Math.floor((span.end - 1) / step);
+  if (last - first >= 32) {
+    progress(0, 0, "large");
+    return;
+  }
+  const token = (job = {}),
+    total = last - first + 1;
+  let cursor = first,
+    done = 0;
+  progress(0, total);
+  async function worker() {
+    while (job === token && cursor <= last) {
+      const i = cursor++,
+        slot = fetchSlot(m, i, read);
+      const request = received.get(slot);
+      pinned.set(slot, request);
+      const block = await request;
+      if (job !== token) return;
+      // Authenticate before reporting progress. Only the ciphertext remains cached.
+      await decrypt(m, i, block);
+      if (job === token) progress(++done, total);
+    }
+  }
+  try {
+    await Promise.all([worker(), worker(), worker()]);
+  } catch {
+    if (job === token) {
+      for (const [slot, req] of pinned)
+        if (received.get(slot) === req) received.delete(slot);
+      cancelWarm();
+      progress(0, total, "failed");
+    }
+  }
+}
+async function decrypt(m, i, block) {
+  const packet = new Uint8Array(block);
+  return crypto.subtle.decrypt(
+    { ...params(i), iv: packet.slice(0, 12), additionalData: params(i).iv },
+    await key(m),
+    packet.slice(12),
+  );
+}
+let warming = false,
+  generation = 0,
+  traffic = [];
+export function resetStream() {
+  cancelWarm();
+  generation++;
+  warming = false;
+  traffic = [];
+  lastRead = { id: null, i: -1 };
+  streak = 0;
+}
+export function warmStream(on) {
+  warming = on;
+}
+export function recentMbps() {
+  const since = performance.now() - 4000;
+  traffic = traffic.filter((sample) => sample.at >= since);
+  return (traffic.reduce((n, s) => n + s.bytes, 0) * 8) / 4000000;
+}
 let lastRead = { id: null, i: -1 },
   streak = 0;
 function fetchSlot(m, i, read) {
   const slot = m.id + "/" + i;
+  if (!received.has(slot) && pinned.has(slot)) {
+    if (received.size >= AHEAD + 6)
+      received.delete(received.keys().next().value);
+    received.set(slot, pinned.get(slot));
+  }
   if (received.has(slot)) {
     // Refresh recency so in-flight read-ahead isn't evicted first.
     const request = received.get(slot);
@@ -110,7 +197,12 @@ function fetchSlot(m, i, read) {
   }
   while (received.size >= AHEAD + 6)
     received.delete(received.keys().next().value);
-  const request = read(m, i);
+  const epoch = generation;
+  const request = read(m, i).then((packet) => {
+    if (generation === epoch)
+      traffic.push({ at: performance.now(), bytes: packet.byteLength });
+    return packet;
+  });
   received.set(slot, request);
   request.catch(() => {
     if (received.get(slot) === request) received.delete(slot);
@@ -133,29 +225,20 @@ export async function stream(current, read, notify) {
       // Sequential reads keep a window of chunks in flight so the data channel
       // stays busy instead of idling for a round trip per chunk.
       if (i === lastRead.i + 1 && lastRead.id === id) streak++;
-      else if (lastRead.id !== id || i < lastRead.i || i > lastRead.i + AHEAD) streak = 0;
+      else if (lastRead.id !== id || i < lastRead.i || i > lastRead.i + AHEAD)
+        streak = 0;
       lastRead = { id, i };
-      const ahead = streak >= 1 ? AHEAD : 1;
+      const ahead = streak >= 1 ? AHEAD : warming ? 3 : 1;
       for (let n = 1; n <= ahead && (i + n) * step < m.size; n++)
         fetchSlot(m, i + n, read);
       const request = received.get(slot);
       const data = await request;
       if (current() !== m) return port.postMessage(null);
-      const packet = new Uint8Array(data);
-      const plain = await crypto.subtle
-        .decrypt(
-          {
-            ...params(i),
-            iv: packet.slice(0, 12),
-            additionalData: params(i).iv,
-          },
-          await key(m),
-          packet.slice(12),
-        )
-        .catch((error) => {
-          if (received.get(slot) === request) received.delete(slot);
-          throw error;
-        });
+      const plain = await decrypt(m, i, data).catch((error) => {
+        pinned.delete(slot);
+        if (received.get(slot) === request) received.delete(slot);
+        throw error;
+      });
       const view = new Uint8Array(plain);
       if (patched.has(id)) applyPatches(view, i * step, patched.get(id));
       port.postMessage(view, [plain]);
