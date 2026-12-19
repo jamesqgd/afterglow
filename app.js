@@ -1,4 +1,4 @@
-import { enter } from "./room.js";
+import { enter, reconnectWindow } from "./room.js";
 import { storageMenu } from "./storage-menu.js";
 import { landscape } from "./landscape.js";
 import { identify, watchHistory } from "./history.js";
@@ -78,6 +78,7 @@ const library = ["Twilight Ridge", "Northern Lights", "Ember Valley"].map(
 );
 const call = calls(() => room, notify, icon);
 let hostCode = "";
+let returnWait = null;
 let converting = null;
 let credentials = null,
   recovering = null,
@@ -265,6 +266,7 @@ async function apply(s, force = false) {
 }
 async function toggle() {
   if (!waiting && !control()) return;
+  clearReturnWait();
   if (pre.waiting()) return notify("The host is pre-buffering the room.");
   guard.manual();
   if (v.paused) {
@@ -808,6 +810,7 @@ function receiveCues(msg) {
   );
 }
 function select(m, s) {
+  clearReturnWait();
   v.playbackRate = 1;
   $("preparing").hidden = true;
   $("viewerBuffer").hidden = true;
@@ -1058,6 +1061,7 @@ function roster(list) {
         : "Your playback access was removed.",
     );
   allowed = next;
+  checkReturnWait();
 }
 function overlaySetting() {
   const hidden = localStorage.overlay === "off";
@@ -1163,7 +1167,7 @@ function receive(msg) {
     msg.time >= 0
   ) {
     if (room.create) {
-      if (pre.active()) {
+      if (pre.active() || returnWait) {
         sync();
         return;
       }
@@ -1199,6 +1203,7 @@ function receive(msg) {
     call.signal(msg).catch(() => notify("Unable to connect call."));
 }
 function reset(reason) {
+  clearReturnWait();
   v.playbackRate = 1;
   $("preparing").hidden = true;
   $("viewerBuffer").hidden = true;
@@ -1407,10 +1412,64 @@ function capture() {
       room.create && media.url ? media.source || selectedFile(media.id) : null,
   };
 }
+function clearReturnWait() {
+  if (!returnWait) return;
+  clearTimeout(returnWait.timeout);
+  returnWait = null;
+  $("networkHold").hidden = true;
+}
+function checkReturnWait() {
+  if (!returnWait || !room?.create) return;
+  const wait = returnWait;
+  const missing = wait.ids.filter((id) => !people.some((p) => p.id === id));
+  $("networkHold").hidden = false;
+  $("networkHold").textContent = missing.length
+    ? "Waiting for " + missing.length + " to rejoin · Keep paused"
+    : "Reconnected · Keep paused";
+  if (missing.length) return;
+  // Let the host send the media snapshot before requesting a new buffer check.
+  setTimeout(() => {
+    if (
+      wait !== returnWait ||
+      !room?.create ||
+      wait.ids.some((id) => !people.some((p) => p.id === id))
+    )
+      return;
+    clearReturnWait();
+    if (v.paused && !pre.active() && !v.error && !missingMovie) toggle();
+  }, 350);
+}
+$("networkHold").onclick = () => {
+  clearReturnWait();
+  notify("Playback will stay paused.");
+};
+function networkChanged() {
+  if (room && !recovering) lost("Network changed.");
+}
+window.afterglowNetworkChanged = networkChanged;
+window.addEventListener("offline", networkChanged);
+if (!window.Android && navigator.connection?.type) {
+  let network = navigator.connection.type;
+  navigator.connection.addEventListener("change", () => {
+    const next = navigator.connection.type;
+    if (next === network) return;
+    network = next;
+    networkChanged();
+  });
+}
 function lost(reason) {
-  pre.reset();
+  if (!room || recovering) return;
   const saved = capture();
-  if (!saved?.identity.instance || recovering) return reset(reason);
+  if (!saved?.identity.instance) return reset(reason);
+  saved.expires = Date.now() + reconnectWindow;
+  if (room.create && (returnWait || !v.paused || pre.active() || guard.held()))
+    saved.waitFor =
+      returnWait?.ids ??
+      people.filter((p) => p.id !== room.me).map((p) => p.id);
+  clearReturnWait();
+  if (document.fullscreenElement === $("stage"))
+    document.exitFullscreen().catch(() => {});
+  pre.reset();
   journal.save();
   call.leave();
   room.close();
@@ -1464,11 +1523,22 @@ async function reconnect(saved, reload) {
   }
   let attempt = 0;
   while (recovering === saved && Date.now() < saved.expires) {
+    if (navigator.onLine === false) {
+      busy("Offline · Waiting for a connection…");
+      await new Promise((resolve) => setTimeout(resolve, 750));
+      continue;
+    }
     if (attempt++ || !reload)
       await new Promise((resolve) =>
         setTimeout(resolve, Math.min(3000, 450 * attempt)),
       );
     if (recovering !== saved) return;
+    if (Date.now() >= saved.expires) break;
+    busy(
+      (saved.create ? "Restoring room" : "Reconnecting to host") +
+        " · Attempt " +
+        attempt,
+    );
     const { pass, create, nick, allow, identity, limit } = saved;
     try {
       const r = await enter(
@@ -1493,6 +1563,19 @@ async function reconnect(saved, reload) {
       $("reconnect").hidden = true;
       window.Android?.active(true);
       update();
+      if (!reload && create && saved.waitFor && !missingMovie) {
+        returnWait = {
+          ids: saved.waitFor,
+          timeout: setTimeout(
+            () => {
+              clearReturnWait();
+              notify("Still paused. Press Play when everyone is back.");
+            },
+            Math.max(1000, saved.expires - Date.now()),
+          ),
+        };
+        checkReturnWait();
+      }
       viewing.auto();
       for (const m of saved.messages || []) {
         chat(m, m.label);
@@ -1516,7 +1599,7 @@ async function reconnect(saved, reload) {
     }
   }
   if (recovering === saved)
-    reset("Could not reconnect. Please enter the room code again.");
+    reset("Couldn’t reconnect. Check the network and rejoin the room.");
 }
 setInterval(() => checkpoint(capture()), 8000);
 window.addEventListener("pagehide", () => {

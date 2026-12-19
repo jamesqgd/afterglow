@@ -2,6 +2,7 @@ import { random, bytes, b64, chunk } from "./storage.js";
 import { validOffer, partSize } from "./files.js";
 const encode = (s) => new TextEncoder().encode(s);
 export const rtc = { iceServers: settings.iceServers };
+export const reconnectWindow = 180000;
 const local =
   ["localhost", "127.0.0.1"].includes(location.hostname) &&
   !window.Android &&
@@ -105,6 +106,7 @@ export async function enter(
   }
   let guestNumber = recovery.number || 0;
   let clockTimer,
+    watchdog,
     offset = 0,
     best = Infinity,
     sampledAt = -Infinity;
@@ -150,7 +152,7 @@ export async function enter(
         grants: [...grants]
           .map(([t, g]) => [
             t,
-            peers.has(g.id) ? { ...g, until: now + 60000 } : g,
+            peers.has(g.id) ? { ...g, until: now + reconnectWindow } : g,
           ])
           .filter(([, g]) => g.until > now),
       };
@@ -182,13 +184,17 @@ export async function enter(
       if (closed) return;
       if (end && create) broadcast({ type: "ended" });
       clearInterval(clockTimer);
+      clearInterval(watchdog);
       closed = true;
       if (end && create) {
         peer.disconnect();
         setTimeout(() => peer.destroy(), 200);
       } else peer.destroy();
       key.fill(0);
-      for (const p of pending.values()) p.reject(Error("Disconnected"));
+      for (const p of pending.values()) {
+        clearTimeout(p.timer);
+        p.reject(Error("Disconnected"));
+      }
       pending.clear();
     },
     read(m, i) {
@@ -221,7 +227,18 @@ export async function enter(
     );
     function success() {
       clearTimeout(timeout);
+      if (closed || ready) return;
       ready = true;
+      // A network handoff can leave a channel marked open indefinitely.
+      // Check authenticated traffic and require a round trip on the guest.
+      watchdog = setInterval(() => {
+        const now = performance.now();
+        for (const c of peers.values()) {
+          if (!create && (now - c.lastSeen > 11000 || now - c.lastPong > 18000))
+            return fail("Lost connection to the host.");
+          if (create && now - c.lastSeen > 25000) c.close();
+        }
+      }, 1000);
       resolve(room);
     }
     function attach(c) {
@@ -267,14 +284,14 @@ export async function enter(
         if (closed) return;
         if (!create) return fail("The host disconnected.");
         if (peers.get(c.user) === c) {
-          if (c.token) grants.get(c.token).until = Date.now() + 60000;
+          if (c.token) grants.get(c.token).until = Date.now() + reconnectWindow;
           peers.delete(c.user);
           update();
         }
       });
       c.on("error", () => c.close());
       c.on("data", async (data) => {
-        if (closed) return;
+        if (closed || (c.user && peers.get(c.user) !== c)) return;
         try {
           if (typeof data !== "string") {
             if (create || !ready) return;
@@ -306,6 +323,7 @@ export async function enter(
           }
           if (msg.session !== c.session || msg.seq !== ++c.received)
             return c.close();
+          c.lastSeen = performance.now();
           if (!c.user) {
             if (instance && msg.instance && instance !== msg.instance)
               return c.close();
@@ -318,9 +336,7 @@ export async function enter(
               typeof msg.name !== "string" ||
               !msg.name.trim() ||
               msg.role !== (create ? "guest" : "host") ||
-              peers.has(msg.me) ||
-              msg.me === me ||
-              peers.size >= 7
+              msg.me === me
             )
               return c.close();
             if (!create) instance = msg.instance;
@@ -329,8 +345,21 @@ export async function enter(
                 ? msg.token
                 : null;
             const grant = token && grants.get(token);
-            if (grant && peers.has(grant.id)) return c.close();
-            const previous = grant && grant.until > Date.now() ? grant : null;
+            const stale = peers.get(msg.me);
+            // Never evict by name or id alone. Require the existing instance
+            // and private resume token, including when the room is full.
+            if (grant && grant.id !== msg.me) return c.close();
+            if (
+              stale &&
+              (!create ||
+                !grant ||
+                stale.token !== token ||
+                msg.instance !== instance)
+            )
+              return c.close();
+            if (!stale && peers.size >= 7) return c.close();
+            const previous =
+              grant && (stale || grant.until > Date.now()) ? grant : null;
             c.token = token;
             c.control = previous ? previous.control : allow;
             c.offers = new Map();
@@ -344,16 +373,18 @@ export async function enter(
                 control: c.control,
                 id: c.user,
                 number,
-                until: Date.now() + 60000,
+                until: Date.now() + reconnectWindow,
               });
             peers.set(c.user, c);
+            stale?.close();
             if (create) {
               update();
               send(c, { type: "media", ...ui.snapshot() });
             } else {
+              c.lastPong = performance.now();
               success();
               measure(c);
-              clockTimer = setInterval(() => measure(c), 10000);
+              clockTimer = setInterval(() => measure(c), 4000);
             }
             return;
           }
@@ -368,6 +399,7 @@ export async function enter(
           if (!create && msg.type === "pong") {
             const now = performance.now(),
               rtt = now - msg.start;
+            c.lastPong = now;
             if (
               Number.isFinite(msg.at) &&
               rtt >= 0 &&
@@ -473,10 +505,12 @@ export async function enter(
       });
     }
     peer.on("open", () => {
+      if (closed) return;
       if (create) success();
       else attach(peer.connect(address, { reliable: true }));
     });
     peer.on("connection", (c) => (create ? attach(c) : c.close()));
+    peer.on("disconnected", () => fail("Room signaling disconnected."));
     peer.on("error", (e) => {
       if (ready && create && e.type === "peer-unavailable") return;
       fail(

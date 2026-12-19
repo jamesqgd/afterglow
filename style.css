@@ -1582,6 +1582,7 @@ output {
 .healthActions button {
   flex: 1;
 }
+#networkHold,
 #warmStatus {
   position: absolute;
   z-index: 3;
