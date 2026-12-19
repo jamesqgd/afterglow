@@ -54,7 +54,11 @@ function modal(title, html, submit) {
       await submit();
       dlg.close();
     } catch (err) {
-      notify(err.message);
+      if (
+        !$("connectionProgress")?.textContent &&
+        !$("convertStatus")?.textContent
+      )
+        notify(err.message);
     } finally {
       if (btn) btn.disabled = false;
       $("close").disabled = false;
@@ -605,11 +609,26 @@ function askConversion(m, file, labels) {
                 ". Sharing starts after conversion.";
             },
           );
+          $("convertStatus").textContent = "";
+        } catch (error) {
+          const message =
+            error.name === "QuotaExceededError"
+              ? "There isn’t enough space for the converted copy."
+              : /audio parameters/i.test(error.message)
+                ? "This audio changed to an unsupported format."
+                : error.message;
+          if ($("convertStatus")) {
+            $("convertStatus").textContent =
+              message +
+              " The original is unchanged. Retry or play the original.";
+            $("fields").querySelector(".primary").textContent =
+              "Retry conversion";
+          }
+          throw error;
         } finally {
           converting = null;
-          $("convertStatus").textContent = "";
-          $("skipConvert").textContent = "Play original";
-          $("convertProgress").hidden = true;
+          if ($("skipConvert")) $("skipConvert").textContent = "Play original";
+          if ($("convertProgress")) $("convertProgress").hidden = true;
         }
       },
     );
@@ -1268,10 +1287,11 @@ function setup(create) {
         : "") +
       '<label><input style="width:auto" type="checkbox" id="reveal"> Show code</label><button class="primary">' +
       (create ? "Create room" : "Join room") +
-      "</button>",
+      '</button><small id="connectionProgress" role="status" hidden></small>',
     async () => {
       const pass = $("pass").value.trim(),
         nick = $("nick").value.trim();
+      $("connectionProgress").textContent = "";
       if (!nick) throw Error("Enter a display name.");
       if (!(
         (pass.length >= 16 &&
@@ -1289,7 +1309,23 @@ function setup(create) {
       if (!create && (await ready) === false)
         throw Error("Use HTTPS and enable service workers for streaming.");
       const changed = create && allow !== (localStorage.control === "true");
-      const r = await enter(pass, create, nick, callbacks(), allow, limit);
+      const status = $("connectionProgress");
+      const progress = (text) => {
+        status.hidden = false;
+        status.textContent = text;
+        status.scrollIntoView({ block: "nearest" });
+      };
+      const r = await enter(
+        pass,
+        create,
+        nick,
+        { ...callbacks(), progress },
+        allow,
+        limit,
+      ).catch((error) => {
+        progress(error.message);
+        throw error;
+      });
       journal.save();
       if (create && media.url && !$("shareSelected")?.checked)
         select(library.find((m) => m.sample === 0));

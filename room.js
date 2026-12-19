@@ -28,6 +28,49 @@ export async function enter(
   limit = 25,
   recovery = {},
 ) {
+  // A new guest can race the host registering again after a network change.
+  // Recovery already has a longer retry loop with its own deadline.
+  const attempts = create || recovery.instance ? 1 : 3;
+  const started = performance.now();
+  for (let n = 1; n <= attempts; n++) {
+    if (n > 1) {
+      ui.progress?.("No answer yet. Retrying room lookup…");
+      await new Promise((resolve) => setTimeout(resolve, 1200 * (n - 1)));
+    }
+    const report = (message) =>
+      ui.progress?.(
+        message + (n > 1 ? " · Attempt " + n + " of " + attempts : ""),
+      );
+    report("Contacting the room service…");
+    try {
+      return await connectOnce(
+        password,
+        create,
+        name,
+        { ...ui, progress: report },
+        allow,
+        limit,
+        recovery,
+      );
+    } catch (error) {
+      if (
+        !error.retryLookup ||
+        n === attempts ||
+        performance.now() - started > 13000
+      )
+        throw error;
+    }
+  }
+}
+async function connectOnce(
+  password,
+  create,
+  name,
+  ui,
+  allow,
+  limit = 25,
+  recovery = {},
+) {
   const material = await crypto.subtle.importKey(
     "raw",
     encode(password.normalize("NFC")),
@@ -211,17 +254,37 @@ export async function enter(
     },
   };
   return new Promise((resolve, reject) => {
-    function fail(reason) {
+    let phase = "service";
+    function joinFailed() {
+      if (phase === "service")
+        return fail(
+          "Couldn’t reach the room service. Check the network or VPN.",
+        );
+      if (phase === "lookup")
+        return fail(
+          "No answer from the host. Check the exact code and that the host is still connected.",
+          true,
+        );
+      if (phase === "direct")
+        return fail(
+          "The host answered, but the direct connection failed. Try another network or VPN route.",
+        );
+      fail(
+        "Connected, but room verification failed. Check the room code and app versions.",
+      );
+    }
+    function fail(reason, retryLookup = false) {
       if (closed) return;
       if (ready) ui.error(reason);
       else {
+        clearTimeout(timeout);
         room.close();
-        reject(Error(reason));
+        reject(Object.assign(Error(reason), { retryLookup }));
       }
     }
     const timeout = setTimeout(
       () => {
-        if (!ready) fail("Could not connect. Check the room code and network.");
+        if (!ready) joinFailed();
       },
       recovery.instance ? 8500 : 20000,
     );
@@ -243,6 +306,22 @@ export async function enter(
     }
     function attach(c) {
       c.sent = c.received = 0;
+      if (!create) {
+        const pc = c.peerConnection;
+        const answered = () => {
+          if (!closed && phase === "lookup" && pc.remoteDescription) {
+            phase = "direct";
+            ui.progress("Host answered · Connecting devices…");
+          }
+        };
+        pc?.addEventListener("signalingstatechange", answered);
+        pc?.addEventListener("iceconnectionstatechange", answered);
+      } else {
+        setTimeout(() => {
+          if (!closed && !c.user && c.peerConnection && !c.open)
+            ui.notify("Join request received. Still connecting to the guest…");
+        }, 4000);
+      }
       // Movie chunks and control messages share one ordered channel. Keep
       // control sends immediate and allow only one chunk past the low mark.
       let movieQueue = Promise.resolve();
@@ -275,6 +354,10 @@ export async function enter(
         c.send(packet.buffer);
       }
       c.on("open", () => {
+        if (!create && !closed) {
+          phase = "verify";
+          ui.progress("Devices connected · Verifying room…");
+        }
         c.challenge = b64(random(24));
         c.send(
           seal({ type: create ? "host" : "guest", challenge: c.challenge }),
@@ -282,7 +365,8 @@ export async function enter(
       });
       c.on("close", () => {
         if (closed) return;
-        if (!create) return fail("The host disconnected.");
+        if (!create)
+          return ready ? fail("The host disconnected.") : joinFailed();
         if (peers.get(c.user) === c) {
           if (c.token) grants.get(c.token).until = Date.now() + reconnectWindow;
           peers.delete(c.user);
@@ -507,12 +591,34 @@ export async function enter(
     peer.on("open", () => {
       if (closed) return;
       if (create) success();
-      else attach(peer.connect(address, { reliable: true }));
+      else {
+        phase = "lookup";
+        ui.progress("Room service connected · Looking for the host…");
+        attach(peer.connect(address, { reliable: true }));
+      }
     });
     peer.on("connection", (c) => (create ? attach(c) : c.close()));
     peer.on("disconnected", () => fail("Room signaling disconnected."));
     peer.on("error", (e) => {
       if (ready && create && e.type === "peer-unavailable") return;
+      if (
+        !ready &&
+        !create &&
+        e.type === "peer-unavailable" &&
+        phase === "lookup"
+      )
+        return fail(
+          "Room not found. Confirm the host has created the room and share the exact code again.",
+          true,
+        );
+      if (
+        !ready &&
+        (e.type === "webrtc" ||
+          e.type === "network" ||
+          e.type === "server-error" ||
+          e.type === "socket-error")
+      )
+        return joinFailed();
       fail(
         e.type === "unavailable-id"
           ? "Room already exists. Choose another code."

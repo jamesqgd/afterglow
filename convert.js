@@ -2,7 +2,6 @@
 // Runs entirely on this device: the converted copy is written to the
 // origin-private file system and is never uploaded. Video is copied as is.
 
-
 const DOLBY = ["ac3", "eac3"],
   SAFE = ["aac", "opus", "mp3", "vorbis", "flac"],
   DIR = "converted",
@@ -14,7 +13,11 @@ function load() {
   lib ??= (async () => {
     const mb = await import("./mediabunny.js");
     (await import("./mbac3.js")).registerAc3Decoder();
-    const settings = { numberOfChannels: 2, sampleRate: 48000, bitrate: 192000 };
+    const settings = {
+      numberOfChannels: 2,
+      sampleRate: 48000,
+      bitrate: 192000,
+    };
     if (!(await mb.canEncodeAudio("aac", settings)))
       (await import("./mbaac.js")).registerAacEncoder();
     return mb;
@@ -40,27 +43,41 @@ const mkvCodec = (c) =>
               : /^A_MPEG\/L3/.test(c)
                 ? "mp3"
                 : c;
-const LABEL = { ac3: "Dolby Digital (AC-3)", eac3: "Dolby Digital Plus (E-AC-3)" };
+const LABEL = {
+  ac3: "Dolby Digital (AC-3)",
+  eac3: "Dolby Digital Plus (E-AC-3)",
+};
 
 // Labels of the Dolby codecs when the movie has Dolby audio and no audio track
 // that browsers generally decode; otherwise null.
 export async function dolbyOnly(m, file) {
   if (!window.WritableStream || !navigator.storage?.getDirectory) return null;
   let codecs;
-  if (m.mkv) codecs = m.mkv.tracks.filter((t) => t.type === "audio").map((t) => mkvCodec(t.codec));
+  if (m.mkv)
+    codecs = m.mkv.tracks
+      .filter((t) => t.type === "audio")
+      .map((t) => mkvCodec(t.codec));
   else if (m.type === "video/mp4") {
     try {
       const mb = await import("./mediabunny.js");
-      const input = new mb.Input({ source: new mb.BlobSource(file), formats: mb.ALL_FORMATS });
+      const input = new mb.Input({
+        source: new mb.BlobSource(file),
+        formats: mb.ALL_FORMATS,
+      });
       codecs = (await input.getAudioTracks()).map((t) => t.codec);
       input.dispose?.();
     } catch {
       return null;
     }
   } else return null;
-  if (!codecs.some((c) => DOLBY.includes(c)) || codecs.some((c) => SAFE.includes(c)))
+  if (
+    !codecs.some((c) => DOLBY.includes(c)) ||
+    codecs.some((c) => SAFE.includes(c))
+  )
     return null;
-  return [...new Set(codecs.filter((c) => DOLBY.includes(c)).map((c) => LABEL[c]))];
+  return [
+    ...new Set(codecs.filter((c) => DOLBY.includes(c)).map((c) => LABEL[c])),
+  ];
 }
 
 export async function storedCopies() {
@@ -77,26 +94,39 @@ export async function storedCopies() {
     const match = /^([a-f0-9]{64})\.(mkv|part)$/.exec(name);
     if (handle.kind !== "file" || !match) continue;
     const { size, lastModified } = await handle.getFile();
-    copies.push({ key: match[1], part: match[2] === "part", size, lastModified });
+    copies.push({
+      key: match[1],
+      part: match[2] === "part",
+      size,
+      lastModified,
+    });
   }
   return copies.sort((a, b) => b.lastModified - a.lastModified);
 }
 // Other tabs can play the same copy. Hold a shared lock while selected.
-const lockName = name => "afterglow/converted/" + name;
+const lockName = (name) => "afterglow/converted/" + name;
 let releaseCopy;
 export function protectCopy(name) {
   releaseCopy?.();
   releaseCopy = null;
   if (!name || !navigator.locks) return;
-  const selected = new Promise(resolve => { releaseCopy = resolve; });
-  navigator.locks.request(lockName(name), {mode:"shared"}, () => selected).catch(() => {});
+  const selected = new Promise((resolve) => {
+    releaseCopy = resolve;
+  });
+  navigator.locks
+    .request(lockName(name), { mode: "shared" }, () => selected)
+    .catch(() => {});
 }
 async function exclusive(name, remove) {
   if (!navigator.locks) return remove();
-  return navigator.locks.request(lockName(name), {ifAvailable:true}, lock => {
-    if (!lock) throw Error("Copy in use");
-    return remove();
-  });
+  return navigator.locks.request(
+    lockName(name),
+    { ifAvailable: true },
+    (lock) => {
+      if (!lock) throw Error("Copy in use");
+      return remove();
+    },
+  );
 }
 // Only remove the specific OPFS entry shown at confirmation time.
 export async function deleteCopy(copy, inUse) {
@@ -106,7 +136,11 @@ export async function deleteCopy(copy, inUse) {
   const dir = await root.getDirectoryHandle(DIR);
   return exclusive(name, async () => {
     const file = await (await dir.getFileHandle(name)).getFile();
-    if (inUse(name) || file.size !== copy.size || file.lastModified !== copy.lastModified)
+    if (
+      inUse(name) ||
+      file.size !== copy.size ||
+      file.lastModified !== copy.lastModified
+    )
       throw Error("Copy in use or changed");
     await dir.removeEntry(name);
     return name;
@@ -120,10 +154,12 @@ async function folder() {
 async function prune(dir, inUse) {
   const done = [];
   for await (const [name, handle] of dir.entries()) {
-    if (handle.kind !== "file" || !/^[a-f0-9]{64}\.(mkv|part)$/.test(name)) continue;
+    if (handle.kind !== "file" || !/^[a-f0-9]{64}\.(mkv|part)$/.test(name))
+      continue;
     const key = name.replace(/\.(mkv|part)$/, "");
     if (inUse.has(key)) continue;
-    if (name.endsWith(".part")) await exclusive(name, () => dir.removeEntry(name)).catch(() => {});
+    if (name.endsWith(".part"))
+      await exclusive(name, () => dir.removeEntry(name)).catch(() => {});
     else done.push({ name, time: (await handle.getFile()).lastModified });
   }
   done.sort((a, b) => b.time - a.time);
@@ -141,16 +177,99 @@ export async function cached(key) {
 export function cancel() {
   return job?.cancel();
 }
+// Broadcast Dolby tracks can change layout mid-stream. Mediabunny 1.66
+// checks the input format before its resampler or process hook runs.
+// Adapt only this conversion's decoded audio sources, before add().
+function stableAudio(mb, source) {
+  const add = source.add.bind(source);
+  let fraction = 0;
+  source.add = async (sample) => {
+    const {
+      numberOfChannels: channels,
+      sampleRate,
+      numberOfFrames: frames,
+      timestamp,
+    } = sample;
+    if (channels === 2 && sampleRate === 48000) return add(sample);
+    if (!frames) return;
+    const pcm = new Float32Array(frames * channels);
+    sample.copyTo(pcm, { planeIndex: 0, format: "f32" });
+    // FFmpeg channel order. Preserve centre dialogue on both sides, omit
+    // the low-frequency effects channel and fold in rear/side channels.
+    const mix = new Float32Array(frames * 2);
+    for (let i = 0; i < frames; i++) {
+      const offset = i * channels;
+      let left = pcm[offset],
+        right = channels === 1 ? left : pcm[offset + 1];
+      if (channels === 4) {
+        left += Math.SQRT1_2 * pcm[offset + 2];
+        right += Math.SQRT1_2 * pcm[offset + 3];
+      } else if (channels >= 3) {
+        const center = Math.SQRT1_2 * pcm[offset + 2];
+        left += center;
+        right += center;
+        if (channels >= 5) {
+          const rear = offset + (channels === 5 ? 3 : 4);
+          left += Math.SQRT1_2 * pcm[rear];
+          right += Math.SQRT1_2 * pcm[rear + 1];
+        }
+        if (channels === 7) {
+          left += pcm[offset + 6] / 2;
+          right += pcm[offset + 6] / 2;
+        } else if (channels >= 8) {
+          left += pcm[offset + 6] / 2;
+          right += pcm[offset + 7] / 2;
+        }
+      }
+      mix[2 * i] = Math.max(-1, Math.min(1, left));
+      mix[2 * i + 1] = Math.max(-1, Math.min(1, right));
+    }
+    // Carry fractional output frames across packets to avoid cumulative drift.
+    const exact = (frames * 48000) / sampleRate + fraction;
+    const count = Math.round(exact);
+    fraction = exact - count;
+    if (!count) return;
+    const data = count === frames ? mix : new Float32Array(count * 2);
+    if (data !== mix) {
+      for (let i = 0; i < count; i++) {
+        const pos = (i * frames) / count,
+          base = Math.floor(pos),
+          next = Math.min(base + 1, frames - 1);
+        for (let c = 0; c < 2; c++) {
+          const a = mix[2 * base + c];
+          data[2 * i + c] = a + (mix[2 * next + c] - a) * (pos - base);
+        }
+      }
+    }
+    const normalized = new mb.AudioSample({
+      data,
+      format: "f32",
+      numberOfChannels: 2,
+      sampleRate: 48000,
+      timestamp,
+    });
+    try {
+      await add(normalized);
+    } finally {
+      normalized.close();
+    }
+  };
+}
 // key: a stable id for this source (its history hint). Reuses a finished copy.
 export async function convert(file, key, inUse, onProgress) {
+  return exclusive(key + ".part", () =>
+    writeCopy(file, key, inUse, onProgress),
+  );
+}
+async function writeCopy(file, key, inUse, onProgress) {
   const dir = await folder(),
     name = key + ".mkv";
   try {
     return await (await dir.getFileHandle(name)).getFile();
   } catch {}
   const mb = await load();
-  await prune(dir, inUse);
-  const { quota = Infinity, usage = 0 } = (await navigator.storage.estimate?.()) || {};
+  const { quota = Infinity, usage = 0 } =
+    (await navigator.storage.estimate?.()) || {};
   const need = file.size * 1.05 + 64 * 1048576;
   if (quota - usage < need)
     throw Error(
@@ -159,20 +278,29 @@ export async function convert(file, key, inUse, onProgress) {
         " GB is needed.",
     );
   const part = await dir.getFileHandle(key + ".part", { create: true });
-  const writable = await part.createWritable();
-  const input = new mb.Input({ source: new mb.BlobSource(file), formats: mb.ALL_FORMATS });
-  const output = new mb.Output({
-    format: new mb.MkvOutputFormat(),
-    target: new mb.StreamTarget(writable, { chunked: true }),
-  });
+  let writable, input;
   try {
+    writable = await part.createWritable();
+    input = new mb.Input({
+      source: new mb.BlobSource(file),
+      formats: mb.ALL_FORMATS,
+    });
+    const output = new mb.Output({
+      format: new mb.MkvOutputFormat(),
+      target: new mb.StreamTarget(writable, { chunked: true }),
+    });
     const conversion = await mb.Conversion.init({
       input,
       output,
       video: {},
       audio: (track) =>
         DOLBY.includes(track.codec)
-          ? { codec: "aac", numberOfChannels: 2, sampleRate: 48000, bitrate: 192000 }
+          ? {
+              codec: "aac",
+              numberOfChannels: 2,
+              sampleRate: 48000,
+              bitrate: 192000,
+            }
           : {},
       showWarnings: false,
     });
@@ -180,25 +308,37 @@ export async function convert(file, key, inUse, onProgress) {
       throw Error(
         "This movie can't be converted here: " +
           conversion.discardedTracks
-            .map((d) => d.track.type + " " + (d.track.codec || "unknown") + " (" + d.reason + ")")
+            .map(
+              (d) =>
+                d.track.type +
+                " " +
+                (d.track.codec || "unknown") +
+                " (" +
+                d.reason +
+                ")",
+            )
             .join(", "),
       );
     if (!conversion.utilizedTracks.some((t) => t.type === "audio"))
       throw Error("No convertible audio track was found.");
+    for (const { source } of output.tracks)
+      if (source instanceof mb.AudioSampleSource) stableAudio(mb, source);
     conversion.onProgress = onProgress;
     job = conversion;
     await conversion.execute();
+    if (part.move) await part.move(name);
+    const copy = await part.getFile();
+    // A failed attempt must not evict a previously playable conversion.
+    await prune(dir, new Set([...inUse, key])).catch(() => {});
+    return copy;
   } catch (e) {
-    await writable.abort?.().catch(() => {});
+    await writable?.abort?.().catch(() => {});
     await dir.removeEntry(key + ".part").catch(() => {});
-    throw e.name === "ConversionCanceledError" ? Error("Conversion cancelled.") : e;
+    throw e.name === "ConversionCanceledError"
+      ? Error("Conversion cancelled.")
+      : e;
   } finally {
     job = null;
-    input.dispose?.();
+    input?.dispose?.();
   }
-  if (part.move) {
-    await part.move(name);
-    return (await dir.getFileHandle(name)).getFile();
-  }
-  return part.getFile();
 }
