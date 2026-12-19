@@ -226,6 +226,37 @@ export async function enter(
     }
     function attach(c) {
       c.sent = c.received = 0;
+      // Movie chunks and control messages share one ordered channel. Keep
+      // control sends immediate and allow only one chunk past the low mark.
+      let movieQueue = Promise.resolve();
+      async function sendMovie(m, i, request) {
+        const channel = c.dataChannel;
+        if (!channel || !c.open || closed || ui.snapshot().media.id !== m.id)
+          return;
+        // Prepare one encrypted block while the preceding one drains.
+        const block = new Uint8Array(await chunk(m, i));
+        channel.bufferedAmountLowThreshold = 128 * 1024;
+        while (
+          c.open &&
+          !closed &&
+          channel.bufferedAmount > channel.bufferedAmountLowThreshold
+        ) {
+          await new Promise((resolve) => {
+            function resume() {
+              clearTimeout(timer);
+              channel.removeEventListener("bufferedamountlow", resume);
+              resolve();
+            }
+            const timer = setTimeout(resume, 50);
+            channel.addEventListener("bufferedamountlow", resume);
+          });
+        }
+        if (!c.open || closed || ui.snapshot().media.id !== m.id) return;
+        const packet = new Uint8Array(36 + block.length);
+        packet.set(encode(request));
+        packet.set(block, 36);
+        c.send(packet.buffer);
+      }
       c.on("open", () => {
         c.challenge = b64(random(24));
         c.send(
@@ -396,15 +427,10 @@ export async function enter(
                 msg.request.length !== 36
               )
                 return;
-              try {
-                const block = new Uint8Array(await chunk(m, msg.i)),
-                  packet = new Uint8Array(36 + block.length);
-                packet.set(encode(msg.request));
-                packet.set(block, 36);
-                if (c.open) c.send(packet.buffer);
-              } catch (e) {
-                ui.notify(e.message);
-              }
+              const { i, request } = msg;
+              movieQueue = movieQueue
+                .then(() => sendMovie(m, i, request))
+                .catch((e) => ui.notify(e.message));
               return;
             }
             if (msg.type === "subtitles") {
