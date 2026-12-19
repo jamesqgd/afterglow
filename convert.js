@@ -7,7 +7,8 @@ const DOLBY = ["ac3", "eac3"],
   DIR = "converted",
   KEEP = 2;
 let lib = null,
-  job = null;
+  job = null,
+  encoderBackend = "unknown";
 
 function load() {
   lib ??= (async () => {
@@ -18,8 +19,11 @@ function load() {
       sampleRate: 48000,
       bitrate: 192000,
     };
-    if (!(await mb.canEncodeAudio("aac", settings)))
+    encoderBackend = "native WebCodecs AAC";
+    if (!(await mb.canEncodeAudio("aac", settings))) {
       (await import("./mbaac.js")).registerAacEncoder();
+      encoderBackend = "WebAssembly AAC";
+    }
     return mb;
   })().catch((e) => {
     lib = null;
@@ -180,9 +184,10 @@ export function cancel() {
 // Broadcast Dolby tracks can change layout mid-stream. Mediabunny 1.66
 // checks the input format before its resampler or process hook runs.
 // Adapt only this conversion's decoded audio sources, before add().
-function stableAudio(mb, source) {
+function stableAudio(mb, source, trace) {
   const add = source.add.bind(source);
-  let fraction = 0;
+  let fraction = 0,
+    last = "";
   source.add = async (sample) => {
     const {
       numberOfChannels: channels,
@@ -190,6 +195,12 @@ function stableAudio(mb, source) {
       numberOfFrames: frames,
       timestamp,
     } = sample;
+    // Record decoded format changes only (no audio data) for diagnostics.
+    const format = channels + " ch at " + sampleRate + " Hz";
+    if (format !== last && trace.changes.length < 40)
+      trace.changes.push(timestamp.toFixed(2) + " s: " + format);
+    last = format;
+    trace.samples++;
     if (channels === 2 && sampleRate === 48000) return add(sample);
     if (!frames) return;
     const pcm = new Float32Array(frames * channels);
@@ -255,6 +266,40 @@ function stableAudio(mb, source) {
     }
   };
 }
+// Plain-text report for a failed conversion. Contains no file name, key,
+// room data or media: only build, client, formats and the error itself.
+function report(error, d) {
+  const here = new URL(import.meta.url);
+  const client = window.Android
+    ? "Android app"
+    : (navigator.userAgentData?.brands || [])
+        .map((b) => b.brand + " " + b.version)
+        .filter((b) => !/Not.A.Brand/i.test(b))
+        .join(", ") || navigator.userAgent.replace(/\(.*?\)/g, "").trim();
+  const strip = (s) => String(s || "").split(here.origin).join("");
+  return [
+    "Afterglow conversion report",
+    "convert.js " + (here.searchParams.get("v") || "unversioned"),
+    "Client: " + client + " · " + (navigator.userAgentData?.platform || navigator.platform),
+    "Encoder: " + d.encoder,
+    "Progress: " + Math.round(d.progress * 100) + "% at " + d.inputTime.toFixed(1) + " s",
+    ...d.tracks.map(
+      (t) =>
+        "Audio " +
+        t.track +
+        ": " +
+        t.route +
+        (t.changes
+          ? " · " + t.samples + " samples · " + (t.changes.join(" → ") || "no audio yet")
+          : ""),
+    ),
+    "Error: " + (error.name || "Error") + ": " + error.message,
+    ...strip(error.stack)
+      .split("\n")
+      .slice(1, 9)
+      .map((l) => "  " + l.trim()),
+  ].join("\n");
+}
 // key: a stable id for this source (its history hint). Reuses a finished copy.
 export async function convert(file, key, inUse, onProgress) {
   return exclusive(key + ".part", () =>
@@ -278,14 +323,20 @@ async function writeCopy(file, key, inUse, onProgress) {
         " GB is needed.",
     );
   const part = await dir.getFileHandle(key + ".part", { create: true });
-  let writable, input;
+  let writable, input, output;
+  const diagnostics = {
+    progress: 0,
+    inputTime: 0,
+    encoder: encoderBackend,
+    tracks: [],
+  };
   try {
     writable = await part.createWritable();
     input = new mb.Input({
       source: new mb.BlobSource(file),
       formats: mb.ALL_FORMATS,
     });
-    const output = new mb.Output({
+    output = new mb.Output({
       format: new mb.MkvOutputFormat(),
       target: new mb.StreamTarget(writable, { chunked: true }),
     });
@@ -321,9 +372,25 @@ async function writeCopy(file, key, inUse, onProgress) {
       );
     if (!conversion.utilizedTracks.some((t) => t.type === "audio"))
       throw Error("No convertible audio track was found.");
-    for (const { source } of output.tracks)
-      if (source instanceof mb.AudioSampleSource) stableAudio(mb, source);
-    conversion.onProgress = onProgress;
+    let audioIndex = 0;
+    for (const { source } of output.tracks) {
+      if (source instanceof mb.AudioSampleSource) {
+        const trace = {
+          track: ++audioIndex,
+          route: "decode, normalize, AAC",
+          changes: [],
+          samples: 0,
+        };
+        diagnostics.tracks.push(trace);
+        stableAudio(mb, source, trace);
+      } else if (source instanceof mb.AudioSource)
+        diagnostics.tracks.push({ track: ++audioIndex, route: "copied" });
+    }
+    conversion.onProgress = (p, t) => {
+      diagnostics.progress = p;
+      diagnostics.inputTime = t;
+      onProgress(p, t);
+    };
     job = conversion;
     await conversion.execute();
     if (part.move) await part.move(name);
@@ -332,11 +399,16 @@ async function writeCopy(file, key, inUse, onProgress) {
     await prune(dir, new Set([...inUse, key])).catch(() => {});
     return copy;
   } catch (e) {
+    // Mediabunny holds the stream's writer after a failure: cancelling the
+    // output releases it, so the partial file can actually be removed.
+    await output?.cancel().catch(() => {});
     await writable?.abort?.().catch(() => {});
     await dir.removeEntry(key + ".part").catch(() => {});
-    throw e.name === "ConversionCanceledError"
-      ? Error("Conversion cancelled.")
-      : e;
+    if (e.name === "ConversionCanceledError") throw Error("Conversion cancelled.");
+    try {
+      e.diagnostics = report(e, diagnostics);
+    } catch {}
+    throw e;
   } finally {
     job = null;
     input?.dispose?.();

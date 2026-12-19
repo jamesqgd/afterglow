@@ -566,6 +566,31 @@ async function prepareMovie(file, match, ask) {
   }
   return c;
 }
+// Exact failure details the host can copy and send. No file name or keys.
+function showConversionReport(text) {
+  $("conversionReport")?.remove();
+  if (!text) return;
+  const box = document.createElement("details");
+  box.id = "conversionReport";
+  const summary = document.createElement("summary"),
+    pre = document.createElement("pre"),
+    copy = document.createElement("button");
+  summary.textContent = "Error details";
+  pre.textContent = text;
+  copy.type = "button";
+  copy.textContent = "Copy details";
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      notify("Error details copied.");
+    } catch {
+      getSelection().selectAllChildren(pre);
+      notify("Select and copy the details shown.");
+    }
+  };
+  box.append(summary, pre, copy);
+  $("convertStatus").after(box);
+}
 function askConversion(m, file, labels) {
   return new Promise((resolve) => {
     let result = null;
@@ -583,6 +608,7 @@ function askConversion(m, file, labels) {
         '<progress id="convertProgress" max="1" value="0" hidden></progress><small id="convertStatus"></small>' +
         '<button class="primary">Convert audio</button><button type="button" id="skipConvert">Play original</button>',
       async () => {
+        $("conversionReport")?.remove();
         $("convertProgress").hidden = false;
         $("convertStatus").textContent =
           "Preparing audio on this device. Sharing starts after conversion.";
@@ -623,6 +649,7 @@ function askConversion(m, file, labels) {
               " The original is unchanged. Retry or play the original.";
             $("fields").querySelector(".primary").textContent =
               "Retry conversion";
+            showConversionReport(error.diagnostics);
           }
           throw error;
         } finally {

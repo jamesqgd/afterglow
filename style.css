@@ -1822,3 +1822,16 @@ output {
   color: #fff;
   font-size: 14px;
 }
+#conversionReport pre {
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+  background: #0006;
+  padding: 8px;
+  border-radius: 6px;
+}
+#conversionReport button {
+  margin-top: 6px;
+}
