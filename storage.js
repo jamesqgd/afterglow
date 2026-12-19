@@ -19,12 +19,20 @@ const params = (i) => {
   return { name: "AES-GCM", iv };
 };
 export function add(file) {
-  if (!file?.size || !["video/mp4", "video/webm"].includes(file.type))
+  const type =
+    !file?.type || file.type === "application/octet-stream"
+      ? /\.mp4$/i.test(file?.name)
+        ? "video/mp4"
+        : /\.webm$/i.test(file?.name)
+          ? "video/webm"
+          : ""
+      : file.type;
+  if (!file?.size || !["video/mp4", "video/webm"].includes(type))
     throw Error("Choose a nonempty MP4 or WebM.");
   const m = {
     name: file.name,
     size: file.size,
-    type: file.type,
+    type,
     id: crypto.randomUUID(),
   };
   files.set(m.id, file);

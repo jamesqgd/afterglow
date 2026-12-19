@@ -403,7 +403,7 @@ function choose() {
   if (room && !room.create) return notify("The host adds videos.");
   const input = document.createElement("input");
   input.type = "file";
-  input.accept = "video/mp4,video/webm";
+  // A video-only accept filter can launch the Android gallery instead of Files.
   input.onchange = () => importMovie(input.files[0]);
   input.click();
 }
@@ -412,7 +412,9 @@ function importMovie(file) {
   if (room && !room.create) return notify("The host adds videos.");
   try {
     const m = add(file);
-    m.url = URL.createObjectURL(file);
+    m.url = URL.createObjectURL(
+      file.type === m.type ? file : file.slice(0, file.size, m.type),
+    );
     library.unshift(m);
     select(m);
     room?.send({ type: "media", ...snapshot() });
