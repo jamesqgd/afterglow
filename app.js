@@ -1,7 +1,7 @@
 import { enter, reconnectWindow } from "./room.js";
 import { storageMenu } from "./storage-menu.js";
 import { landscape } from "./landscape.js";
-import { parseTvLink, sendCodeToTv } from "./tvpair.js";
+import { parseTvLink, sendCodeToTv, normalizeTvCode, deriveTv } from "./tvpair.js";
 import { identify, watchHistory } from "./history.js";
 import { bufferingGuard } from "./buffering.js";
 import { prebuffer, bufferedAhead } from "./prebuffer.js";
@@ -1138,6 +1138,12 @@ function roster(list) {
     link.onclick = () => shareInvite(hostCode);
     $("members").append(link);
   }
+  if (room && credentials?.pass) {
+    const cast = document.createElement("button");
+    cast.textContent = "Cast to a TV";
+    cast.onclick = openCast;
+    $("members").append(cast);
+  }
   if (room) files.settings($("members"));
   if (room?.create) {
     const inspect = document.createElement("button");
@@ -1819,6 +1825,36 @@ function openTv(link) {
   if (room?.create) $("tvCode").value = hostCode;
   $("tvReveal").onchange = () => ($("tvCode").type = $("tvReveal").checked ? "text" : "password");
   $("tvCode").focus();
+}
+// From inside a room, in this same tab: the person types the code the TV shows,
+// and this page sends the room's own code to the TV. A second tab would leave the
+// room in the background, where phones throttle it and the TV could not join.
+function openCast() {
+  const pass = credentials?.pass;
+  if (!room || !pass) return;
+  modal(
+    "Cast to a TV",
+    "<p>Enter the code shown on your TV. This room’s code goes to the TV encrypted, and you don’t type it there.</p>" +
+      '<label>Code on the TV<input id="tvShown" maxlength="14" autocapitalize="characters" autocomplete="off" spellcheck="false" required placeholder="ABCDE-FGHJK"></label>' +
+      '<button class="primary">Send to TV</button><small id="tvStatus" role="status"></small>',
+    async () => {
+      const code = normalizeTvCode($("tvShown").value);
+      if (!code) {
+        $("tvStatus").textContent = "The code has 10 letters and numbers, shown on the TV.";
+        throw Error("Check the code on the TV.");
+      }
+      $("tvStatus").textContent = "Contacting the TV…";
+      try {
+        const link = await deriveTv(code);
+        await sendCodeToTv({ ...link, byCode: true }, pass, (text) => ($("tvStatus").textContent = text));
+      } catch (e) {
+        $("tvStatus").textContent = e.message;
+        throw e;
+      }
+      notify("The TV joined the room.");
+    },
+  );
+  $("tvShown").focus();
 }
 const tvLinkAtStart = takeTv();
 if (tvLinkAtStart) openTv(tvLinkAtStart);

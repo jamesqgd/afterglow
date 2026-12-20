@@ -21,6 +21,33 @@ export const newTvKey = () => toUrl(random(32));
 export const newTvId = () => "agtv-" + Array.from(random(8), (b) => b.toString(16).padStart(2, "0")).join("");
 export const tvLink = (site, id, key) => site.replace(/#.*$/, "") + "#tv=" + id + "." + key;
 
+// A short code the TV also shows, for people who are already in a room on their
+// phone: opening the QR link there would put the room in a background tab. The
+// peer id and the key are both derived from the code, so a code is all it takes
+// (10 characters from 31, about 50 bits; it is one-time and the TV expires it).
+const CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+export const newTvCode = () => Array.from(random(10), (b) => CODE_CHARS[b % CODE_CHARS.length]).join("");
+export const formatTvCode = (c) => c.slice(0, 5) + "-" + c.slice(5);
+// Accepts what people type: any case, spaces or dashes. Returns null when it cannot be a code.
+export function normalizeTvCode(text) {
+  const c = String(text || "").toUpperCase().replace(/[\s-]/g, "");
+  return c.length === 10 && [...c].every((ch) => CODE_CHARS.includes(ch)) ? c : null;
+}
+export async function deriveTv(code) {
+  const material = await crypto.subtle.importKey("raw", enc("afterglow-tv:" + code), "PBKDF2", false, ["deriveBits"]);
+  const bits = new Uint8Array(
+    await crypto.subtle.deriveBits(
+      { name: "PBKDF2", hash: "SHA-256", salt: enc("afterglow tv pairing v1"), iterations: 200000 },
+      material,
+      320,
+    ),
+  );
+  return {
+    id: "agtv-" + Array.from(bits.slice(0, 8), (b) => b.toString(16).padStart(2, "0")).join(""),
+    key: toUrl(bits.slice(8, 40)),
+  };
+}
+
 // "#tv=agtv-0123456789abcdef.<43 characters>" -> { id, key } or null
 export function parseTvLink(hash) {
   const m = /^#tv=(agtv-[a-f0-9]{16})\.([A-Za-z0-9_-]{43})$/.exec(hash || "");
@@ -61,7 +88,8 @@ export function sendCodeToTv(link, code, progress = () => {}) {
     arm(25000, "Couldn’t reach the TV. Check that its pairing screen is showing and both have internet.");
     peer.on("error", (e) =>
       finish(Error(e.type === "peer-unavailable"
-        ? "That pairing code has expired. Scan the one on the TV now."
+        ? (link.byCode ? "No TV is showing that code. Check the code on the TV and try again."
+                       : "That pairing code has expired. Scan the one on the TV now.")
         : "Couldn’t reach the room service.")));
     peer.on("open", () => {
       progress("Contacting the TV…");
