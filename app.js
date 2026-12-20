@@ -1,6 +1,7 @@
 import { enter, reconnectWindow } from "./room.js";
 import { storageMenu } from "./storage-menu.js";
 import { landscape } from "./landscape.js";
+import { parseTvLink, sendCodeToTv } from "./tvpair.js";
 import { identify, watchHistory } from "./history.js";
 import { bufferingGuard } from "./buffering.js";
 import { prebuffer, bufferedAhead } from "./prebuffer.js";
@@ -1786,6 +1787,45 @@ function openInvite(code) {
   ($("nick").value ? $("fields").querySelector(".primary") : $("nick")).focus();
   notify("Invite opened. Check your display name, then join.");
 }
-const invite = takeInvite();
+// A TV stick shows a QR code for <site>/#tv=<id>.<key>. The page sends it the
+// room code sealed with that key. See tvpair.js.
+function takeTv() {
+  const link = parseTvLink(location.hash);
+  if (link) history.replaceState(null, "", location.pathname + location.search);
+  return link;
+}
+function openTv(link) {
+  if (!link) return;
+  if (dlg.open) dlg.close();
+  modal(
+    "Cast to this TV",
+    "<p>Enter the room code to show on the TV. It goes to the TV encrypted, and you don’t type it on the TV.</p>" +
+      '<label>Room code<input id="tvCode" type="password" maxlength="180" autocomplete="off" required></label>' +
+      '<label><input style="width:auto" type="checkbox" id="tvReveal"> Show code</label>' +
+      '<button class="primary">Send to TV</button><small id="tvStatus" role="status"></small>',
+    async () => {
+      const code = $("tvCode").value.trim();
+      if (!code) throw Error("Enter the room code.");
+      $("tvStatus").textContent = "Contacting the TV…";
+      try {
+        await sendCodeToTv(link, code, (text) => ($("tvStatus").textContent = text));
+      } catch (e) {
+        $("tvStatus").textContent = e.message;
+        throw e;
+      }
+      notify("The TV joined the room.");
+    },
+  );
+  if (room?.create) $("tvCode").value = hostCode;
+  $("tvReveal").onchange = () => ($("tvCode").type = $("tvReveal").checked ? "text" : "password");
+  $("tvCode").focus();
+}
+const tvLinkAtStart = takeTv();
+if (tvLinkAtStart) openTv(tvLinkAtStart);
+const invite = tvLinkAtStart ? null : takeInvite();
 if (invite && !handoff) openInvite(invite);
-addEventListener("hashchange", () => openInvite(takeInvite()));
+addEventListener("hashchange", () => {
+  const link = takeTv();
+  if (link) openTv(link);
+  else openInvite(takeInvite());
+});

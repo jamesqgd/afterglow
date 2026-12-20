@@ -19,6 +19,8 @@ const options = {
       : {})),
   config: rtc,
 };
+// The PeerJS service settings rooms use, for other features that meet a peer.
+export const peerOptions = options;
 export async function enter(
   password,
   create,
