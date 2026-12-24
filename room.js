@@ -500,7 +500,7 @@ async function connectOnce(
           }
           if (create) {
             msg.from = c.user;
-            if (msg.type === "buffer" || msg.type === "health") {
+            if (msg.type === "buffer" || msg.type === "health" || msg.type === "cannotplay") {
               ui.receive(msg);
               return;
             }

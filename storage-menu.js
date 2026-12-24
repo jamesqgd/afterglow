@@ -224,7 +224,7 @@ export function storageMenu(library, journal, session) {
     ]);
     if (generation !== scan || !panel.open) return;
     const history = journal.read();
-    const inUse = (c) => session().inUse(c.key + (c.part ? ".part" : ".mkv"));
+    const inUse = (c) => session().inUse(c.key + (c.part ? ".part" : "." + (c.ext === "mp4" ? "mp4" : "mkv")));
     const unused = (copies || []).filter((c) => !inUse(c));
     const bytes = (key, val) =>
       val === null ? 0 : 2 * (key.length + val.length);
@@ -256,7 +256,7 @@ export function storageMenu(library, journal, session) {
               name +
                 " · " +
                 new Date(c.lastModified).toLocaleDateString() +
-                (c.part ? " · .part" : " · MKV"),
+                (c.part ? " · .part" : c.ext === "mp4" ? " · MP4" : " · MKV"),
               size(c.size),
             ),
             inUse(c) ? element("small", "In use") : copyAction([c], name),

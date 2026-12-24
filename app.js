@@ -89,6 +89,8 @@ let credentials = null,
   recovering = null,
   missingMovie = null,
   recent = [];
+let unplayableSent = null,
+  asked = new Set();
 let pendingState,
   audioChoice = null,
   subtitleChoice = null,
@@ -582,19 +584,26 @@ async function prepareMovie(file, match, ask) {
   m.match = match;
   await localSource(m, file);
   const labels = await converter.dolbyOnly(m, file).catch(() => null);
-  if (!labels) return m;
+  // Browsers that cannot play Matroska get an MP4 copy, with or without Dolby audio.
+  const remux = converter.needsRemux(m);
+  if (!labels && !remux) return m;
   let copy = await converter.cached(match);
   const reused = !!copy;
   if (!copy && ask) {
     if (!ask()) return discard(m);
-    copy = await askConversion(m, file, labels);
+    copy = await askConversion(m, file, labels, remux);
   }
   if (!copy) return m;
-  // A File wrapper around the OPFS copy references it without reading it.
-  const converted = new File([copy], m.name.replace(/\.\w+$/, "") + ".mkv", {
-      type: "video/x-matroska",
+  return wrapCopy(m, file, match, copy, labels, reused);
+}
+// A File wrapper around the OPFS copy references it without reading it.
+async function wrapCopy(m, file, match, copy, labels, reused) {
+  const mp4 = copy.name.endsWith(".mp4");
+  const converted = new File([copy], m.name.replace(/\.\w+$/, "") + (mp4 ? ".mp4" : ".mkv"), {
+      type: mp4 ? "video/mp4" : "video/x-matroska",
     }),
     c = add(converted);
+  c.remuxed = mp4 && !labels;
   c.converted = match;
   c.copyName = copy.name;
   c.reused = reused;
@@ -613,6 +622,38 @@ async function prepareMovie(file, match, ask) {
     c.subtitleSource = file;
   }
   return c;
+}
+// A guest's browser cannot play the MKV the host shared. Offer the host an MP4
+// for the whole room, made from the original file and keeping the position.
+async function offerMp4(msg) {
+  const m = media;
+  if (!m?.id || msg.id !== m.id || m.type !== "video/x-matroska" || !m.url) return;
+  if (asked.has(m.id) || dlg.open || converting) return;
+  asked.add(m.id);
+  const original = m.source || selectedFile(m.id);
+  if (!original || !m.match) return;
+  const who = people.find((p) => p.id === msg.from)?.name || "A viewer";
+  const probe = add(original);
+  probe.match = m.match;
+  try {
+    await localSource(probe, original);
+    const labels = await converter.dolbyOnly(probe, original).catch(() => null);
+    let copy = await converter.cached(m.match, "mp4");
+    const reused = !!copy;
+    if (!copy) copy = await askConversion(probe, original, labels, true, { who, ext: "mp4" });
+    if (!copy) return discard(probe);
+    if (media !== m) return discard(probe); // the host moved on meanwhile
+    const time = v.currentTime;
+    const c = await wrapCopy(probe, original, m.match, copy, labels, reused);
+    const old = library.findIndex((x) => x.match === c.match);
+    const previous = old !== -1 ? library.splice(old, 1)[0] : null;
+    library.unshift(c);
+    select(c, { id: c.id, time, playing: false });
+    if (previous) discard(previous); // after select: the player no longer uses its file
+    room?.send({ type: "media", ...snapshot() });
+  } catch {
+    discard(probe);
+  }
 }
 // Exact failure details the host can copy and send. No file name or keys.
 function showConversionReport(text) {
@@ -639,27 +680,38 @@ function showConversionReport(text) {
   box.append(summary, pre, copy);
   $("convertStatus").after(box);
 }
-function askConversion(m, file, labels) {
+const esc = (t) =>
+  String(t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+// who: a guest whose browser cannot play MKV asked the host for an MP4 (opts.who is their name).
+function askConversion(m, file, labels, remux = false, opts = {}) {
   return new Promise((resolve) => {
     let result = null;
     dlg.addEventListener("close", () => resolve(result), { once: true });
     const gb = (file.size / 1073741824).toFixed(1);
+    // Dolby audio takes priority in the wording. A plain container change says so.
+    const noun = labels ? "audio" : "movie";
+    const skipLabel = labels ? "Play original" : "Not now";
     modal(
-      "Convert Dolby audio?",
-      "<p>This movie's audio is " +
-        labels.join(" and ") +
-        ". Most browsers, including Chrome, can't play it, so viewers would hear nothing.</p>" +
-        "<p>Convert the audio to AAC on this device? Video is copied unchanged and nothing is uploaded. " +
+      labels ? "Convert Dolby audio?" : "Convert to MP4?",
+      (labels
+        ? "<p>This movie's audio is " +
+          labels.join(" and ") +
+          ". Most browsers, including Chrome, can't play it, so viewers would hear nothing.</p>" +
+          (remux ? "<p>" + (opts.who ? esc(opts.who) + "'s browser" : "This browser") + " also can't play MKV files, so the movie becomes an MP4.</p>" : "")
+        : "<p>" + (opts.who ? esc(opts.who) + "'s browser" : "This browser") + " can't play MKV files. Convert the movie to MP4 so it plays " + (opts.who ? "" : "here and ") + "for everyone in the room.</p>") +
+        "<p>" +
+        (labels ? "Convert it on this device? " : "The video is copied without re-encoding where possible. ") +
+        (labels ? "Video is copied unchanged and nothing is uploaded. " : "Nothing is uploaded. Subtitles and extra audio tracks aren't kept. ") +
         "The converted copy (about " +
         gb +
         " GB) stays in this browser's storage so it opens instantly next time.</p>" +
         '<progress id="convertProgress" max="1" value="0" hidden></progress><small id="convertStatus"></small>' +
-        '<button class="primary">Convert audio</button><button type="button" id="skipConvert">Play original</button>',
+        '<button class="primary">' + (labels ? "Convert audio" : "Convert to MP4") + '</button><button type="button" id="skipConvert">' + skipLabel + "</button>",
       async () => {
         $("conversionReport")?.remove();
         $("convertProgress").hidden = false;
         $("convertStatus").textContent =
-          "Preparing audio on this device. Sharing starts after conversion.";
+          "Preparing the " + noun + " on this device. Sharing starts after conversion.";
         converting = { room, percent: 0 };
         $("skipConvert").textContent = "Cancel";
         const started = performance.now();
@@ -674,7 +726,7 @@ function askConversion(m, file, labels) {
               const spent = (performance.now() - started) / 1000,
                 left = p > 0.02 ? (spent / p) * (1 - p) : null;
               $("convertStatus").textContent =
-                "Converting audio · " +
+                "Converting " + noun + " · " +
                 converting.percent +
                 "% · " +
                 (left !== null
@@ -682,6 +734,7 @@ function askConversion(m, file, labels) {
                   : "estimating time") +
                 ". Sharing starts after conversion.";
             },
+            { ext: opts.ext },
           );
           $("convertStatus").textContent = "";
         } catch (error) {
@@ -702,7 +755,7 @@ function askConversion(m, file, labels) {
           throw error;
         } finally {
           converting = null;
-          if ($("skipConvert")) $("skipConvert").textContent = "Play original";
+          if ($("skipConvert")) $("skipConvert").textContent = skipLabel;
           if ($("convertProgress")) $("convertProgress").hidden = true;
         }
       },
@@ -931,9 +984,13 @@ function select(m, s) {
       (m.size / 1048576).toFixed(1) +
       " MiB" +
       (m.converted
-        ? m.url && m.reused
-          ? " · Saved AAC copy"
-          : " · Audio converted to AAC"
+        ? m.remuxed
+          ? m.url && m.reused
+            ? " · Saved MP4 copy"
+            : " · Converted to MP4"
+          : m.url && m.reused
+            ? " · Saved AAC copy"
+            : " · Audio converted to AAC"
         : "")
     : "Afterglow original";
   v.poster = m.id ? "" : "scene" + m.sample + ".png";
@@ -941,7 +998,18 @@ function select(m, s) {
   subtitleChoice = null;
   showSubtitles(null);
   renderTracks();
-  const issue = m.mkv && mkv.problems(m.mkv);
+  // A guest that cannot play it asks the host (once per movie) to share an MP4 instead.
+  if (!m.url && m.id && m.type === "video/x-matroska" && !converter.containerPlayable() && unplayableSent !== m.id) {
+    unplayableSent = m.id;
+    room?.send({ type: "cannotplay", id: m.id, to: "host" });
+  }
+  // Firefox and Safari cannot play Matroska at all. Say so plainly, with the way out.
+  const issue =
+    m.type === "video/x-matroska" && !converter.containerPlayable()
+      ? m.url
+        ? "This browser can't play MKV files. Add the movie again and choose Convert to MP4, or use Chrome or Edge."
+        : "This browser can't play MKV files. Ask the host to add it as an MP4, or watch in Chrome or Edge."
+      : m.mkv && mkv.problems(m.mkv);
   if (issue) setTimeout(() => media === m && notify(issue), 300);
   v.src = source(m);
   pendingState = s || {
@@ -1226,6 +1294,7 @@ $("compose").onsubmit = (e) => {
 };
 function receive(msg) {
   if (msg.type === "health") pre.receive(msg);
+  if (msg.type === "cannotplay" && room?.create) offerMp4(msg);
   if (msg.type === "subtitles" && room?.create) shareSubtitles(msg);
   if (msg.type === "cues" && room && !room.create) receiveCues(msg);
   if (msg.type === "buffer") guard.status(msg);
@@ -1249,6 +1318,7 @@ function receive(msg) {
           type: m.type,
           size: m.size,
           converted: !!m.converted,
+          remuxed: m.remuxed === true,
           mkv: mkv.isMatroska(m.type) ? mkv.validSummary(m.mkv, m.size) : null,
           match:
             typeof m.match === "string" && /^[a-f0-9]{64}$/.test(m.match)

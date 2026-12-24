@@ -52,6 +52,14 @@ const LABEL = {
   eac3: "Dolby Digital Plus (E-AC-3)",
 };
 
+// Firefox and Safari cannot play the Matroska container, whatever is inside it.
+// Test the capability, not the browser name. Those browsers get an MP4 copy
+// (video copied without re-encoding where possible); Chromium keeps MKV.
+export const containerPlayable = () =>
+  document.createElement("video").canPlayType("video/x-matroska") !== "";
+export const needsRemux = (m) => m.type === "video/x-matroska" && !containerPlayable();
+export const outputExt = () => (containerPlayable() ? "mkv" : "mp4");
+
 // Labels of the Dolby codecs when the movie has Dolby audio and no audio track
 // that browsers generally decode; otherwise null.
 export async function dolbyOnly(m, file) {
@@ -95,11 +103,12 @@ export async function storedCopies() {
   }
   const copies = [];
   for await (const [name, handle] of dir.entries()) {
-    const match = /^([a-f0-9]{64})\.(mkv|part)$/.exec(name);
+    const match = /^([a-f0-9]{64})\.(mkv|mp4|part)$/.exec(name);
     if (handle.kind !== "file" || !match) continue;
     const { size, lastModified } = await handle.getFile();
     copies.push({
       key: match[1],
+      ext: match[2],
       part: match[2] === "part",
       size,
       lastModified,
@@ -135,7 +144,7 @@ async function exclusive(name, remove) {
 // Only remove the specific OPFS entry shown at confirmation time.
 export async function deleteCopy(copy, inUse) {
   if (!/^[a-f0-9]{64}$/.test(copy.key)) throw Error("Invalid copy");
-  const name = copy.key + (copy.part ? ".part" : ".mkv");
+  const name = copy.key + (copy.part ? ".part" : "." + (copy.ext === "mp4" ? "mp4" : "mkv"));
   const root = await navigator.storage.getDirectory();
   const dir = await root.getDirectoryHandle(DIR);
   return exclusive(name, async () => {
@@ -158,9 +167,9 @@ async function folder() {
 async function prune(dir, inUse) {
   const done = [];
   for await (const [name, handle] of dir.entries()) {
-    if (handle.kind !== "file" || !/^[a-f0-9]{64}\.(mkv|part)$/.test(name))
+    if (handle.kind !== "file" || !/^[a-f0-9]{64}\.(mkv|mp4|part)$/.test(name))
       continue;
-    const key = name.replace(/\.(mkv|part)$/, "");
+    const key = name.replace(/\.(mkv|mp4|part)$/, "");
     if (inUse.has(key)) continue;
     if (name.endsWith(".part"))
       await exclusive(name, () => dir.removeEntry(name)).catch(() => {});
@@ -170,10 +179,10 @@ async function prune(dir, inUse) {
   for (const { name } of done.slice(KEEP - 1))
     await exclusive(name, () => dir.removeEntry(name)).catch(() => {});
 }
-export async function cached(key) {
+export async function cached(key, ext = outputExt()) {
   try {
     const dir = await folder();
-    return await (await dir.getFileHandle(key + ".mkv")).getFile();
+    return await (await dir.getFileHandle(key + "." + ext)).getFile();
   } catch {
     return null;
   }
@@ -301,14 +310,16 @@ function report(error, d) {
   ].join("\n");
 }
 // key: a stable id for this source (its history hint). Reuses a finished copy.
-export async function convert(file, key, inUse, onProgress) {
+// opts.ext: "mp4" or "mkv" to override this browser's default (a Chrome host
+// converting for a guest whose browser cannot play Matroska).
+export async function convert(file, key, inUse, onProgress, opts = {}) {
   return exclusive(key + ".part", () =>
-    writeCopy(file, key, inUse, onProgress),
+    writeCopy(file, key, inUse, onProgress, opts.ext || outputExt()),
   );
 }
-async function writeCopy(file, key, inUse, onProgress) {
+async function writeCopy(file, key, inUse, onProgress, ext) {
   const dir = await folder(),
-    name = key + ".mkv";
+    name = key + "." + ext;
   try {
     return await (await dir.getFileHandle(name)).getFile();
   } catch {}
@@ -337,7 +348,8 @@ async function writeCopy(file, key, inUse, onProgress) {
       formats: mb.ALL_FORMATS,
     });
     output = new mb.Output({
-      format: new mb.MkvOutputFormat(),
+      // A real fast-start MP4 (index at the front) without holding the movie in memory.
+      format: ext === "mp4" ? new mb.Mp4OutputFormat({ fastStart: "reserve" }) : new mb.MkvOutputFormat(),
       target: new mb.StreamTarget(writable, { chunked: true }),
     });
     const conversion = await mb.Conversion.init({
