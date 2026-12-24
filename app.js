@@ -150,6 +150,12 @@ v.onwaiting = v.onseeking = buffering;
 v.onplaying = loaded;
 v.onerror = () => {
   loaded();
+  // The browser said it could play this MKV and could not: ask for an MP4 anyway.
+  // Only when the video codec is decodable here: an MP4 would not rescue an HEVC file.
+  if (media?.id && media.type === "video/x-matroska" && !media.converted && !(media.mkv && mkv.problems(media.mkv))) {
+    if (media.url) setTimeout(() => convertToMp4(media, null), 400);
+    else reportUnplayable(media);
+  }
   if (media?.id)
     notify(
       (media.mkv && mkv.problems(media.mkv)) ||
@@ -623,16 +629,26 @@ async function wrapCopy(m, file, match, copy, labels, reused) {
   }
   return c;
 }
+// A guest tells the host, once per movie, that this browser cannot play it.
+function reportUnplayable(m) {
+  if (unplayableSent === m.id) return;
+  unplayableSent = m.id;
+  room?.send({ type: "cannotplay", id: m.id, to: "host" });
+}
 // A guest's browser cannot play the MKV the host shared. Offer the host an MP4
 // for the whole room, made from the original file and keeping the position.
-async function offerMp4(msg) {
+function offerMp4(msg) {
   const m = media;
-  if (!m?.id || msg.id !== m.id || m.type !== "video/x-matroska" || !m.url) return;
+  if (!m?.id || msg.id !== m.id) return;
+  return convertToMp4(m, people.find((p) => p.id === msg.from)?.name || "A viewer");
+}
+// who: the guest asking, or null when this browser itself failed to play the file.
+async function convertToMp4(m, who) {
+  if (!m?.id || m.type !== "video/x-matroska" || !m.url) return;
   if (asked.has(m.id) || dlg.open || converting) return;
   asked.add(m.id);
   const original = m.source || selectedFile(m.id);
   if (!original || !m.match) return;
-  const who = people.find((p) => p.id === msg.from)?.name || "A viewer";
   const probe = add(original);
   probe.match = m.match;
   try {
@@ -999,13 +1015,10 @@ function select(m, s) {
   showSubtitles(null);
   renderTracks();
   // A guest that cannot play it asks the host (once per movie) to share an MP4 instead.
-  if (!m.url && m.id && m.type === "video/x-matroska" && !converter.containerPlayable() && unplayableSent !== m.id) {
-    unplayableSent = m.id;
-    room?.send({ type: "cannotplay", id: m.id, to: "host" });
-  }
+  if (!m.url && m.id && m.type === "video/x-matroska" && !converter.containerPlayable(m)) reportUnplayable(m);
   // Firefox and Safari cannot play Matroska at all. Say so plainly, with the way out.
   const issue =
-    m.type === "video/x-matroska" && !converter.containerPlayable()
+    m.type === "video/x-matroska" && !converter.containerPlayable(m)
       ? m.url
         ? "This browser can't play MKV files. Add the movie again and choose Convert to MP4, or use Chrome or Edge."
         : "This browser can't play MKV files. Ask the host to add it as an MP4, or watch in Chrome or Edge."

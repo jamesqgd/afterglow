@@ -55,9 +55,21 @@ const LABEL = {
 // Firefox and Safari cannot play the Matroska container, whatever is inside it.
 // Test the capability, not the browser name. Those browsers get an MP4 copy
 // (video copied without re-encoding where possible); Chromium keeps MKV.
-export const containerPlayable = () =>
-  document.createElement("video").canPlayType("video/x-matroska") !== "";
-export const needsRemux = (m) => m.type === "video/x-matroska" && !containerPlayable();
+// Asking about "video/x-matroska" alone is not enough: Firefox can answer "maybe"
+// because it plays Matroska holding WebM codecs, and then fail on H.264 inside it.
+// So ask about the codecs the file really has. The player's error handler in
+// app.js is the final safety net if a browser still gets this wrong.
+const can = (type) => document.createElement("video").canPlayType(type) !== "";
+export function containerPlayable(m) {
+  if (!can("video/x-matroska")) return false;
+  const video = m?.mkv?.tracks?.find((t) => t.type === "video");
+  // Unknown video codec (header unreadable) is treated as H.264, the common case.
+  if (!video || /AVC/.test(video.codec)) return can('video/x-matroska; codecs="avc1.640028"');
+  // Other codecs: whether the browser can decode them is a separate question that
+  // mkv.problems() answers; a "no" there is not a container problem.
+  return true;
+}
+export const needsRemux = (m) => m.type === "video/x-matroska" && !containerPlayable(m);
 export const outputExt = () => (containerPlayable() ? "mkv" : "mp4");
 
 // Labels of the Dolby codecs when the movie has Dolby audio and no audio track
